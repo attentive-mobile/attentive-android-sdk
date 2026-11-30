@@ -511,7 +511,7 @@ Without this, the SDK cannot detect notification taps when the app is brought fr
 
 > **Note:** The inbox is currently an MVP. Please contact your CSM to discuss access before enabling it in production.
 
-The inbox is on by default. To turn it off, pass `inboxEnabled(false)` to the config builder:
+When push is enabled, and inbox is enabled on the backend, inbox on the sdk side defaults to enabled. To turn it off, pass `inboxEnabled(false)` to the config builder:
 
 ```kotlin
 val config = AttentiveConfig.Builder()
@@ -521,8 +521,6 @@ val config = AttentiveConfig.Builder()
     .inboxEnabled(false)
     .build()
 ```
-
-The inbox runs only when both `inboxEnabled` and `pushEnabled` are `true`, so `pushEnabled(false)` turns it off too. When the inbox is off, the SDK sends no inbox requests, `AttentiveInbox` shows its empty state, and `inboxState` stays empty. The SDK logs a warning that names the flag that turned it off.
 
 The SDK ships an in-app message inbox — a Jetpack Compose component (`AttentiveInbox`) that displays messages sent to the user, backed by a `StateFlow` you can also observe directly for things like a badge count on your tab bar.
 
