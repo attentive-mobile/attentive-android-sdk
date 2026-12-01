@@ -35,6 +35,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -45,6 +46,7 @@ import org.mockito.Mockito.mock
 import org.mockito.Mockito.never
 import org.mockito.Mockito.verify
 import org.mockito.stubbing.Answer
+import timber.log.Timber
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argumentCaptor
@@ -94,7 +96,7 @@ class AttentiveSdkTest {
             .inboxEnabled(inboxEnabled)
             .build()
 
-    private fun setConfig(config: AttentiveConfig) {
+    private fun setConfig(config: AttentiveConfig?) {
         val field = AttentiveSdk::class.java.getDeclaredField("_config")
         field.isAccessible = true
         field.set(AttentiveSdk, config)
@@ -147,6 +149,13 @@ class AttentiveSdkTest {
         setNextPageToken(null)
         setInboxDeferredForPushToken(false)
         setLastInboxFetchPushToken(null)
+        setInboxDisabledWarningLogged(false)
+    }
+
+    private fun setInboxDisabledWarningLogged(logged: Boolean) {
+        val field = AttentiveSdk::class.java.getDeclaredField("inboxDisabledWarningLogged")
+        field.isAccessible = true
+        field.setBoolean(AttentiveSdk, logged)
     }
 
     private fun setInboxApi(api: RetrofitInboxApiService?) {
@@ -820,6 +829,42 @@ class AttentiveSdkTest {
         AttentiveSdk.resetInboxForIdentityChange()
 
         assertEquals(InboxState(hasMoreMessages = false), AttentiveSdk.inboxState.value)
+    }
+
+    @Test
+    fun initializeInbox_throwsOnEveryCall_beforeInitialize() {
+        setConfig(null)
+        val inboxApi = stubbedInboxApi()
+        factoryMocks.stubInboxApi(inboxApi)
+
+        assertThrows(IllegalStateException::class.java) { AttentiveSdk.initializeInbox() }
+        assertThrows(IllegalStateException::class.java) { AttentiveSdk.initializeInbox() }
+
+        Mockito.verifyNoInteractions(inboxApi)
+        assertEquals(InboxState(), AttentiveSdk.inboxState.value)
+    }
+
+    @Test
+    fun initializeInbox_logsDisabledWarning_afterCallBeforeInitialize() {
+        setInboxDisabledWarningLogged(false)
+        setConfig(null)
+        assertThrows(IllegalStateException::class.java) { AttentiveSdk.initializeInbox() }
+
+        val logs = mutableListOf<String>()
+        val tree = object : Timber.Tree() {
+            override fun log(priority: Int, tag: String?, message: String, t: Throwable?) {
+                logs += message
+            }
+        }
+        Timber.plant(tree)
+        try {
+            setConfig(buildConfig(inboxEnabled = false))
+            assertFalse(AttentiveSdk.initializeInbox())
+        } finally {
+            Timber.uproot(tree)
+        }
+
+        assertTrue(logs.any { it.contains("Inbox is disabled via AttentiveConfig.Builder.inboxEnabled(false)") })
     }
 
     private fun assertInitializeInboxIsOff(config: AttentiveConfig) {
