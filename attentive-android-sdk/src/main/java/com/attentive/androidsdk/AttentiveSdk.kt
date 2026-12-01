@@ -175,7 +175,7 @@ object AttentiveSdk {
     internal fun initializeInbox(): Boolean =
         synchronized(inboxInitLock) {
             if (inboxApi != null) return@synchronized false
-            if (!isInboxEnabled) {
+            if (!(config.inboxEnabled && config.pushEnabled)) {
                 if (!inboxDisabledWarningLogged) {
                     inboxDisabledWarningLogged = true
                     val flag = if (config.pushEnabled) "inboxEnabled(false)" else "pushEnabled(false)"
