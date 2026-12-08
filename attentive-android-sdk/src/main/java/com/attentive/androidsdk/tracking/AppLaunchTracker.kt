@@ -28,7 +28,6 @@ internal class AppLaunchTracker(
     }
 
     val launchEvents = mutableListOf<AttentiveApi.LaunchType>()
-    var dataMap = mutableMapOf<String, String>()
     private var hasSentLaunchEvent = false
 
 
@@ -83,53 +82,46 @@ internal class AppLaunchTracker(
             }
 
             override fun onActivityResumed(activity: Activity) {
-                if (hasSentLaunchEvent) return
-                hasSentLaunchEvent = true
-
                 Timber.d("onActivityResumed")
 
                 // Check in onActivityResumed (not onActivityStarted) because onResume always fires
                 // after onNewIntent. This ensures activity.intent is up to date for singleTop/singleTask
                 // activities that call setIntent(intent) in onNewIntent().
-                val wasLaunchedFromNotification = activity.intent?.extras?.run {
-                    getBoolean(LAUNCHED_FROM_NOTIFICATION, false)
-                } == true
+                //
+                // A notification tap is checked on every resume, before the once-per-foreground
+                // guard, so a tap while the app is already open still sends DIRECT_OPEN (MSDK-616).
+                val extras = activity.intent?.extras
+                val wasLaunchedFromNotification =
+                    extras?.getBoolean(LAUNCHED_FROM_NOTIFICATION, false) == true
 
                 if (wasLaunchedFromNotification) {
                     Timber.d("Launched from notification")
+                    hasSentLaunchEvent = true
                     launchEvents.add(AttentiveApi.LaunchType.DIRECT_OPEN)
-                    // Clear the flag so subsequent resumes from launcher don't trigger another DIRECT_OPEN
+                    // Read the notification data before removing the flag, and build a new map for
+                    // every open so data from an earlier push can't carry over into this one.
+                    val openData = buildNotificationData(extras)
+                    // Clear the flag so later resumes of this activity don't send another DIRECT_OPEN
                     activity.intent?.removeExtra(LAUNCHED_FROM_NOTIFICATION)
-                }
 
-                CoroutineScope(Dispatchers.IO).launch {
-                    if (launchEvents.contains(AttentiveApi.LaunchType.DIRECT_OPEN)) {
-                        Timber.d("launch even contains DIRECT_OPEN")
-                        activity.intent.extras.run {
-                            if (this != null) {
-                                for (key in keySet()) {
-                                    //All the metadata for the notification is packaged in the launch intent
-                                    //The attentive backend needs these to be sent back to it when a notification is tapped
-                                    //The LAUNCHED_FROM_NOTIFICATION flag is a flag used for internal use only and shouldn't be sent to the backend
-                                    if (key != LAUNCHED_FROM_NOTIFICATION) {
-                                        dataMap[key] = getString(key).toString()
-                                    }
-                                }
-                            }
-                        }
-
-                        jsonEncodeTitleAndBody()
-
+                    CoroutineScope(Dispatchers.IO).launch {
                         Timber.d("Sending DIRECT_OPEN")
                         AttentiveEventTracker.instance.sendAppLaunchEvent(
                             AttentiveApi.LaunchType.DIRECT_OPEN,
-                            dataMap
+                            openData
                         )
-                    } else {
-                        Timber.d("Sending APP_LAUNCHED")
-                        AttentiveEventTracker.instance.sendAppLaunchEvent(AttentiveApi.LaunchType.APP_LAUNCHED)
-
                     }
+                    return
+                }
+
+                // Only one APP_LAUNCHED per foreground session; repeated resumes (dialogs, in-app
+                // navigation) are ignored until the process goes to the background.
+                if (hasSentLaunchEvent) return
+                hasSentLaunchEvent = true
+
+                CoroutineScope(Dispatchers.IO).launch {
+                    Timber.d("Sending APP_LAUNCHED")
+                    AttentiveEventTracker.instance.sendAppLaunchEvent(AttentiveApi.LaunchType.APP_LAUNCHED)
                 }
             }
             override fun onActivityPaused(activity: Activity) {}
@@ -138,14 +130,24 @@ internal class AppLaunchTracker(
         })
     }
 
-    fun jsonEncodeTitleAndBody(){
-        dataMap[Constants.Companion.KEY_NOTIFICATION_BODY]?.let {
-            dataMap[Constants.Companion.KEY_NOTIFICATION_BODY] = it.toJsonEncodedString()
+    /**
+     * Copies the notification metadata from the launch intent. The Attentive backend needs it sent
+     * back when a notification is tapped. [LAUNCHED_FROM_NOTIFICATION] is internal and is left out.
+     */
+    internal fun buildNotificationData(extras: Bundle?): Map<String, String> {
+        val data = mutableMapOf<String, String>()
+        extras?.keySet()?.forEach { key ->
+            if (key != LAUNCHED_FROM_NOTIFICATION) {
+                data[key] = extras.getString(key).toString()
+            }
         }
-
-        dataMap[Constants.Companion.KEY_NOTIFICATION_TITLE]?.let {
-            dataMap[Constants.Companion.KEY_NOTIFICATION_TITLE] = it.toJsonEncodedString()
+        data[Constants.Companion.KEY_NOTIFICATION_BODY]?.let {
+            data[Constants.Companion.KEY_NOTIFICATION_BODY] = it.toJsonEncodedString()
         }
+        data[Constants.Companion.KEY_NOTIFICATION_TITLE]?.let {
+            data[Constants.Companion.KEY_NOTIFICATION_TITLE] = it.toJsonEncodedString()
+        }
+        return data
     }
 
     companion object {

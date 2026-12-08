@@ -10,6 +10,7 @@ import com.attentive.androidsdk.AttentiveApi
 import com.attentive.androidsdk.AttentiveEventTracker
 import kotlinx.coroutines.runBlocking
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -69,19 +70,31 @@ class AppLaunchTrackerTest {
         return field.getBoolean(tracker)
     }
 
-    private fun createMockActivity(launchedFromNotification: Boolean): Activity {
+    private fun createMockActivity(
+        launchedFromNotification: Boolean,
+        notificationData: Map<String, String> = emptyMap(),
+    ): Activity {
         val activity: Activity = mock()
         val intent: Intent = mock()
         val extras: Bundle = mock()
+        // Mirrors a real intent: removeExtra clears the notification flag for later resumes
+        var hasNotificationFlag = launchedFromNotification
 
         whenever(activity.intent).thenReturn(intent)
         whenever(intent.extras).thenReturn(extras)
         whenever(extras.getBoolean(AppLaunchTracker.LAUNCHED_FROM_NOTIFICATION, false))
-            .thenReturn(launchedFromNotification)
-        whenever(extras.keySet()).thenReturn(
-            if (launchedFromNotification) setOf(AppLaunchTracker.LAUNCHED_FROM_NOTIFICATION)
-            else emptySet()
-        )
+            .thenAnswer { hasNotificationFlag }
+        whenever(intent.removeExtra(AppLaunchTracker.LAUNCHED_FROM_NOTIFICATION)).thenAnswer {
+            hasNotificationFlag = false
+            null
+        }
+        whenever(extras.keySet()).thenAnswer {
+            notificationData.keys +
+                if (hasNotificationFlag) setOf(AppLaunchTracker.LAUNCHED_FROM_NOTIFICATION) else emptySet()
+        }
+        notificationData.forEach { (key, value) ->
+            whenever(extras.getString(key)).thenReturn(value)
+        }
 
         return activity
     }
@@ -95,16 +108,15 @@ class AppLaunchTrackerTest {
     }
 
     @Test
-    fun `duplicate onActivityResumed is blocked by guard`() {
+    fun `notification tap while app is already in foreground adds DIRECT_OPEN`() {
         // First resume - normal launch
         activityCallback.onActivityResumed(createMockActivity(false))
 
-        // Second resume with notification flag - should be blocked by guard
+        // Push tapped while the app is still open (MSDK-616) - must not be blocked by the guard
         activityCallback.onActivityResumed(createMockActivity(true))
 
-        // DIRECT_OPEN should NOT be added because guard blocked the second resume
-        assertFalse(
-            "Guard should prevent processing on duplicate resume",
+        assertTrue(
+            "A notification tap should be processed even after the first resume",
             tracker.launchEvents.contains(AttentiveApi.LaunchType.DIRECT_OPEN)
         )
     }
@@ -191,6 +203,96 @@ class AppLaunchTrackerTest {
         runBlocking {
             verify(mockEventTracker, after(500).times(1)).sendAppLaunchEvent(any(), any())
         }
+    }
+
+    @Test
+    fun `notification tap while app is already in foreground sends DIRECT_OPEN`() {
+        activityCallback.onActivityResumed(createMockActivity(false))
+        runBlocking {
+            verify(mockEventTracker, timeout(VERIFY_TIMEOUT_MS)).sendAppLaunchEvent(
+                eq(AttentiveApi.LaunchType.APP_LAUNCHED),
+                any()
+            )
+        }
+
+        activityCallback.onActivityResumed(createMockActivity(true))
+
+        runBlocking {
+            verify(mockEventTracker, timeout(VERIFY_TIMEOUT_MS)).sendAppLaunchEvent(
+                eq(AttentiveApi.LaunchType.DIRECT_OPEN),
+                any()
+            )
+        }
+    }
+
+    @Test
+    fun `notification tap does not send a second DIRECT_OPEN on a later resume`() {
+        val activity = createMockActivity(true)
+        activityCallback.onActivityResumed(activity)
+        runBlocking {
+            verify(mockEventTracker, timeout(VERIFY_TIMEOUT_MS)).sendAppLaunchEvent(
+                eq(AttentiveApi.LaunchType.DIRECT_OPEN),
+                any()
+            )
+        }
+
+        // Same activity resumed again, e.g. after a dialog closes
+        activityCallback.onActivityResumed(activity)
+
+        runBlocking {
+            verify(mockEventTracker, after(500).times(1)).sendAppLaunchEvent(any(), any())
+        }
+    }
+
+    @Test
+    fun `return from background after a notification tap sends APP_LAUNCHED not DIRECT_OPEN`() {
+        val activity = createMockActivity(true)
+        activityCallback.onActivityResumed(activity)
+        runBlocking {
+            verify(mockEventTracker, timeout(VERIFY_TIMEOUT_MS)).sendAppLaunchEvent(
+                eq(AttentiveApi.LaunchType.DIRECT_OPEN),
+                any()
+            )
+        }
+
+        // App goes to the background, then the same activity comes back from the launcher
+        tracker.onStop(mock<LifecycleOwner>())
+        activityCallback.onActivityStopped(activity)
+        activityCallback.onActivityResumed(activity)
+
+        runBlocking {
+            verify(mockEventTracker, timeout(VERIFY_TIMEOUT_MS)).sendAppLaunchEvent(
+                eq(AttentiveApi.LaunchType.APP_LAUNCHED),
+                any()
+            )
+            verify(mockEventTracker, after(500).times(1)).sendAppLaunchEvent(
+                eq(AttentiveApi.LaunchType.DIRECT_OPEN),
+                any()
+            )
+        }
+    }
+
+    @Test
+    fun `notification data does not carry over between opens`() {
+        val first = tracker.buildNotificationData(
+            createMockActivity(true, mapOf("first_key" to "a")).intent.extras
+        )
+        val second = tracker.buildNotificationData(
+            createMockActivity(true, mapOf("second_key" to "b")).intent.extras
+        )
+
+        assertEquals(mapOf("first_key" to "a"), first)
+        assertEquals(mapOf("second_key" to "b"), second)
+    }
+
+    @Test
+    fun `notification data leaves out the internal launch flag`() {
+        val data = tracker.buildNotificationData(
+            createMockActivity(true, mapOf("callback_url" to "x")).intent.extras
+        )
+
+        assertFalse(data.containsKey(AppLaunchTracker.LAUNCHED_FROM_NOTIFICATION))
+        assertEquals("x", data["callback_url"])
     }
 
     private companion object {
