@@ -78,7 +78,7 @@ class AppLaunchTrackerTest {
         val activity: Activity = mock()
         val intent: Intent = mock()
         val extras: Bundle = mock()
-        // Mirrors a real intent: removeExtra clears the notification flag for later resumes
+        // Like a real intent, removeExtra clears the flag for later resumes
         var hasNotificationFlag = launchedFromNotification
 
         whenever(activity.intent).thenReturn(intent)
@@ -113,7 +113,7 @@ class AppLaunchTrackerTest {
         // First resume - normal launch
         activityCallback.onActivityResumed(createMockActivity(false))
 
-        // Push tapped while the app is still open (MSDK-616) - must not be blocked by the guard
+        // Push tapped while the app is still open
         activityCallback.onActivityResumed(createMockActivity(true))
 
         assertTrue(
@@ -237,7 +237,7 @@ class AppLaunchTrackerTest {
             )
         }
 
-        // Same activity resumed again, e.g. after a dialog closes
+        // e.g. after a dialog closes
         activityCallback.onActivityResumed(activity)
 
         runBlocking {
@@ -256,7 +256,6 @@ class AppLaunchTrackerTest {
             )
         }
 
-        // App goes to the background, then the same activity comes back from the launcher
         tracker.onStop(mock<LifecycleOwner>())
         activityCallback.onActivityStopped(activity)
         activityCallback.onActivityResumed(activity)
@@ -295,8 +294,6 @@ class AppLaunchTrackerTest {
         assertFalse(data.containsKey(AppLaunchTracker.LAUNCHED_FROM_NOTIFICATION))
         assertEquals("x", data["callback_url"])
     }
-
-    // --- Full case coverage for MSDK-616 ---
 
     @Test
     fun `cold start from notification sends only DIRECT_OPEN`() {
@@ -360,7 +357,6 @@ class AppLaunchTrackerTest {
             )
         }
 
-        // User moves to another activity in the same foreground session
         activityCallback.onActivityResumed(createMockActivity(false))
 
         runBlocking {
@@ -397,7 +393,7 @@ class AppLaunchTrackerTest {
         val tapped = createMockActivity(true)
         activityCallback.onActivityResumed(tapped)
 
-        // Sent at tap time, not later
+        // Sent at tap time, not at the next resume
         runBlocking {
             verify(mockEventTracker, timeout(VERIFY_TIMEOUT_MS)).sendAppLaunchEvent(
                 eq(AttentiveApi.LaunchType.DIRECT_OPEN),
@@ -405,7 +401,6 @@ class AppLaunchTrackerTest {
             )
         }
 
-        // App goes to the background, then the same activity comes back from the launcher
         tracker.onStop(mock<LifecycleOwner>())
         activityCallback.onActivityStopped(tapped)
         activityCallback.onActivityResumed(tapped)
@@ -424,8 +419,7 @@ class AppLaunchTrackerTest {
 
     @Test
     fun `activity stopped right after a notification tap still sends DIRECT_OPEN`() {
-        // With CLEAR_TOP, the old activity can stop right after the new one resumes, which
-        // clears launchEvents before the IO coroutine runs
+        // The activity can stop, clearing launchEvents, before the IO coroutine runs
         val activity = createMockActivity(true)
         activityCallback.onActivityResumed(activity)
         activityCallback.onActivityStopped(activity)
@@ -489,7 +483,6 @@ class AppLaunchTrackerTest {
 
         assertEquals("Say \\\"hi\\\"", data[Constants.KEY_NOTIFICATION_TITLE])
         assertEquals("line1\\nline2", data[Constants.KEY_NOTIFICATION_BODY])
-        // Other keys are passed through unchanged
         assertEquals("a\"b", data["other_key"])
     }
 

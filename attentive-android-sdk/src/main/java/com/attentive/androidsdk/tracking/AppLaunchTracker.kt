@@ -87,9 +87,7 @@ internal class AppLaunchTracker(
                 // Check in onActivityResumed (not onActivityStarted) because onResume always fires
                 // after onNewIntent. This ensures activity.intent is up to date for singleTop/singleTask
                 // activities that call setIntent(intent) in onNewIntent().
-                //
-                // A notification tap is checked on every resume, before the once-per-foreground
-                // guard, so a tap while the app is already open still sends DIRECT_OPEN (MSDK-616).
+                // Checked on every resume, not just the first, so taps while the app is open count.
                 val extras = activity.intent?.extras
                 val wasLaunchedFromNotification =
                     extras?.getBoolean(LAUNCHED_FROM_NOTIFICATION, false) == true
@@ -98,10 +96,8 @@ internal class AppLaunchTracker(
                     Timber.d("Launched from notification")
                     hasSentLaunchEvent = true
                     launchEvents.add(AttentiveApi.LaunchType.DIRECT_OPEN)
-                    // Read the notification data before removing the flag, and build a new map for
-                    // every open so data from an earlier push can't carry over into this one.
                     val openData = buildNotificationData(extras)
-                    // Clear the flag so later resumes of this activity don't send another DIRECT_OPEN
+                    // So later resumes of this activity don't send another DIRECT_OPEN
                     activity.intent?.removeExtra(LAUNCHED_FROM_NOTIFICATION)
 
                     CoroutineScope(Dispatchers.IO).launch {
@@ -114,8 +110,7 @@ internal class AppLaunchTracker(
                     return
                 }
 
-                // Only one APP_LAUNCHED per foreground session; repeated resumes (dialogs, in-app
-                // navigation) are ignored until the process goes to the background.
+                // One APP_LAUNCHED per foreground session
                 if (hasSentLaunchEvent) return
                 hasSentLaunchEvent = true
 
@@ -130,10 +125,7 @@ internal class AppLaunchTracker(
         })
     }
 
-    /**
-     * Copies the notification metadata from the launch intent. The Attentive backend needs it sent
-     * back when a notification is tapped. [LAUNCHED_FROM_NOTIFICATION] is internal and is left out.
-     */
+    /** Notification metadata from the launch intent, sent back to the backend with DIRECT_OPEN. */
     internal fun buildNotificationData(extras: Bundle?): Map<String, String> {
         val data = mutableMapOf<String, String>()
         extras?.keySet()?.forEach { key ->
