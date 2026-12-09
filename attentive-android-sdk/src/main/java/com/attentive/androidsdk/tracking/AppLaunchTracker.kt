@@ -2,6 +2,7 @@ package com.attentive.androidsdk.tracking
 
 import android.app.Activity
 import android.app.Application
+import android.content.Intent
 import android.os.Bundle
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
@@ -70,6 +71,13 @@ internal class AppLaunchTracker(
         application.registerActivityLifecycleCallbacks(object :
             Application.ActivityLifecycleCallbacks {
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
+                // A recreated activity, or one reopened from Recents, gets its original launch intent
+                // back with the flag still set. That push open was already sent.
+                val launchedFromHistory =
+                    ((activity.intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+                if (savedInstanceState != null || launchedFromHistory) {
+                    activity.intent?.removeExtra(LAUNCHED_FROM_NOTIFICATION)
+                }
             }
 
             override fun onActivityStarted(activity: Activity) {
@@ -94,6 +102,8 @@ internal class AppLaunchTracker(
 
                 if (wasLaunchedFromNotification) {
                     Timber.d("Launched from notification")
+                    // A tap that starts the session is also the app launch. A tap while the app is open isn't.
+                    val includeAppLaunch = !hasSentLaunchEvent
                     hasSentLaunchEvent = true
                     launchEvents.add(AttentiveApi.LaunchType.DIRECT_OPEN)
                     val openData = buildNotificationData(extras)
@@ -104,7 +114,8 @@ internal class AppLaunchTracker(
                         Timber.d("Sending DIRECT_OPEN")
                         AttentiveEventTracker.instance.sendAppLaunchEvent(
                             AttentiveApi.LaunchType.DIRECT_OPEN,
-                            openData
+                            openData,
+                            includeAppLaunch,
                         )
                     }
                     return

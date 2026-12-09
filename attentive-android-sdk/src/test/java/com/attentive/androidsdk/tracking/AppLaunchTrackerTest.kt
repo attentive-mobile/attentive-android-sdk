@@ -74,6 +74,7 @@ class AppLaunchTrackerTest {
     private fun createMockActivity(
         launchedFromNotification: Boolean,
         notificationData: Map<String, String> = emptyMap(),
+        intentFlags: Int = 0,
     ): Activity {
         val activity: Activity = mock()
         val intent: Intent = mock()
@@ -83,6 +84,7 @@ class AppLaunchTrackerTest {
 
         whenever(activity.intent).thenReturn(intent)
         whenever(intent.extras).thenReturn(extras)
+        whenever(intent.flags).thenReturn(intentFlags)
         whenever(extras.getBoolean(AppLaunchTracker.LAUNCHED_FROM_NOTIFICATION, false))
             .thenAnswer { hasNotificationFlag }
         whenever(intent.removeExtra(AppLaunchTracker.LAUNCHED_FROM_NOTIFICATION)).thenAnswer {
@@ -173,6 +175,7 @@ class AppLaunchTrackerTest {
         runBlocking {
             verify(mockEventTracker, timeout(VERIFY_TIMEOUT_MS)).sendAppLaunchEvent(
                 eq(AttentiveApi.LaunchType.APP_LAUNCHED),
+                any(),
                 any()
             )
         }
@@ -185,6 +188,7 @@ class AppLaunchTrackerTest {
         runBlocking {
             verify(mockEventTracker, timeout(VERIFY_TIMEOUT_MS)).sendAppLaunchEvent(
                 eq(AttentiveApi.LaunchType.DIRECT_OPEN),
+                any(),
                 any()
             )
         }
@@ -195,14 +199,14 @@ class AppLaunchTrackerTest {
         activityCallback.onActivityResumed(createMockActivity(false))
 
         runBlocking {
-            verify(mockEventTracker, timeout(VERIFY_TIMEOUT_MS)).sendAppLaunchEvent(any(), any())
+            verify(mockEventTracker, timeout(VERIFY_TIMEOUT_MS)).sendAppLaunchEvent(any(), any(), any())
         }
 
         // Second resume should be blocked by guard
         activityCallback.onActivityResumed(createMockActivity(false))
 
         runBlocking {
-            verify(mockEventTracker, after(500).times(1)).sendAppLaunchEvent(any(), any())
+            verify(mockEventTracker, after(500).times(1)).sendAppLaunchEvent(any(), any(), any())
         }
     }
 
@@ -212,6 +216,7 @@ class AppLaunchTrackerTest {
         runBlocking {
             verify(mockEventTracker, timeout(VERIFY_TIMEOUT_MS)).sendAppLaunchEvent(
                 eq(AttentiveApi.LaunchType.APP_LAUNCHED),
+                any(),
                 any()
             )
         }
@@ -221,6 +226,7 @@ class AppLaunchTrackerTest {
         runBlocking {
             verify(mockEventTracker, timeout(VERIFY_TIMEOUT_MS)).sendAppLaunchEvent(
                 eq(AttentiveApi.LaunchType.DIRECT_OPEN),
+                any(),
                 any()
             )
         }
@@ -233,6 +239,7 @@ class AppLaunchTrackerTest {
         runBlocking {
             verify(mockEventTracker, timeout(VERIFY_TIMEOUT_MS)).sendAppLaunchEvent(
                 eq(AttentiveApi.LaunchType.DIRECT_OPEN),
+                any(),
                 any()
             )
         }
@@ -241,7 +248,7 @@ class AppLaunchTrackerTest {
         activityCallback.onActivityResumed(activity)
 
         runBlocking {
-            verify(mockEventTracker, after(500).times(1)).sendAppLaunchEvent(any(), any())
+            verify(mockEventTracker, after(500).times(1)).sendAppLaunchEvent(any(), any(), any())
         }
     }
 
@@ -252,6 +259,7 @@ class AppLaunchTrackerTest {
         runBlocking {
             verify(mockEventTracker, timeout(VERIFY_TIMEOUT_MS)).sendAppLaunchEvent(
                 eq(AttentiveApi.LaunchType.DIRECT_OPEN),
+                any(),
                 any()
             )
         }
@@ -263,10 +271,12 @@ class AppLaunchTrackerTest {
         runBlocking {
             verify(mockEventTracker, timeout(VERIFY_TIMEOUT_MS)).sendAppLaunchEvent(
                 eq(AttentiveApi.LaunchType.APP_LAUNCHED),
+                any(),
                 any()
             )
             verify(mockEventTracker, after(500).times(1)).sendAppLaunchEvent(
                 eq(AttentiveApi.LaunchType.DIRECT_OPEN),
+                any(),
                 any()
             )
         }
@@ -302,10 +312,12 @@ class AppLaunchTrackerTest {
         runBlocking {
             verify(mockEventTracker, timeout(VERIFY_TIMEOUT_MS)).sendAppLaunchEvent(
                 eq(AttentiveApi.LaunchType.DIRECT_OPEN),
+                any(),
                 any()
             )
             verify(mockEventTracker, after(500).never()).sendAppLaunchEvent(
                 eq(AttentiveApi.LaunchType.APP_LAUNCHED),
+                any(),
                 any()
             )
         }
@@ -320,7 +332,8 @@ class AppLaunchTrackerTest {
         runBlocking {
             verify(mockEventTracker, timeout(VERIFY_TIMEOUT_MS)).sendAppLaunchEvent(
                 eq(AttentiveApi.LaunchType.DIRECT_OPEN),
-                eq(mapOf("callback_url" to "x", "message_id" to "42"))
+                eq(mapOf("callback_url" to "x", "message_id" to "42")),
+                any()
             )
         }
     }
@@ -334,14 +347,17 @@ class AppLaunchTrackerTest {
         runBlocking {
             verify(mockEventTracker, timeout(VERIFY_TIMEOUT_MS)).sendAppLaunchEvent(
                 eq(AttentiveApi.LaunchType.DIRECT_OPEN),
-                eq(mapOf("first_key" to "a"))
+                eq(mapOf("first_key" to "a")),
+                any()
             )
             verify(mockEventTracker, timeout(VERIFY_TIMEOUT_MS)).sendAppLaunchEvent(
                 eq(AttentiveApi.LaunchType.DIRECT_OPEN),
-                eq(mapOf("second_key" to "b"))
+                eq(mapOf("second_key" to "b")),
+                any()
             )
             verify(mockEventTracker, after(500).times(1)).sendAppLaunchEvent(
                 eq(AttentiveApi.LaunchType.APP_LAUNCHED),
+                any(),
                 any()
             )
         }
@@ -353,6 +369,7 @@ class AppLaunchTrackerTest {
         runBlocking {
             verify(mockEventTracker, timeout(VERIFY_TIMEOUT_MS)).sendAppLaunchEvent(
                 eq(AttentiveApi.LaunchType.DIRECT_OPEN),
+                any(),
                 any()
             )
         }
@@ -360,7 +377,7 @@ class AppLaunchTrackerTest {
         activityCallback.onActivityResumed(createMockActivity(false))
 
         runBlocking {
-            verify(mockEventTracker, after(500).times(1)).sendAppLaunchEvent(any(), any())
+            verify(mockEventTracker, after(500).times(1)).sendAppLaunchEvent(any(), any(), any())
         }
     }
 
@@ -371,6 +388,7 @@ class AppLaunchTrackerTest {
         runBlocking {
             verify(mockEventTracker, timeout(VERIFY_TIMEOUT_MS)).sendAppLaunchEvent(
                 eq(AttentiveApi.LaunchType.APP_LAUNCHED),
+                any(),
                 any()
             )
         }
@@ -382,6 +400,7 @@ class AppLaunchTrackerTest {
         runBlocking {
             verify(mockEventTracker, timeout(VERIFY_TIMEOUT_MS).times(2)).sendAppLaunchEvent(
                 eq(AttentiveApi.LaunchType.APP_LAUNCHED),
+                any(),
                 any()
             )
         }
@@ -397,6 +416,7 @@ class AppLaunchTrackerTest {
         runBlocking {
             verify(mockEventTracker, timeout(VERIFY_TIMEOUT_MS)).sendAppLaunchEvent(
                 eq(AttentiveApi.LaunchType.DIRECT_OPEN),
+                any(),
                 any()
             )
         }
@@ -408,10 +428,12 @@ class AppLaunchTrackerTest {
         runBlocking {
             verify(mockEventTracker, timeout(VERIFY_TIMEOUT_MS).times(2)).sendAppLaunchEvent(
                 eq(AttentiveApi.LaunchType.APP_LAUNCHED),
+                any(),
                 any()
             )
             verify(mockEventTracker, after(500).times(1)).sendAppLaunchEvent(
                 eq(AttentiveApi.LaunchType.DIRECT_OPEN),
+                any(),
                 any()
             )
         }
@@ -427,6 +449,7 @@ class AppLaunchTrackerTest {
         runBlocking {
             verify(mockEventTracker, timeout(VERIFY_TIMEOUT_MS)).sendAppLaunchEvent(
                 eq(AttentiveApi.LaunchType.DIRECT_OPEN),
+                any(),
                 any()
             )
         }
@@ -448,6 +471,7 @@ class AppLaunchTrackerTest {
         runBlocking {
             verify(mockEventTracker, timeout(VERIFY_TIMEOUT_MS)).sendAppLaunchEvent(
                 eq(AttentiveApi.LaunchType.APP_LAUNCHED),
+                any(),
                 any()
             )
         }
@@ -463,6 +487,7 @@ class AppLaunchTrackerTest {
         runBlocking {
             verify(mockEventTracker, timeout(VERIFY_TIMEOUT_MS)).sendAppLaunchEvent(
                 eq(AttentiveApi.LaunchType.APP_LAUNCHED),
+                any(),
                 any()
             )
         }
@@ -489,6 +514,107 @@ class AppLaunchTrackerTest {
     @Test
     fun `notification data is empty when there are no extras`() {
         assertEquals(emptyMap<String, String>(), tracker.buildNotificationData(null))
+    }
+
+    // --- App launch event sent with DIRECT_OPEN ---
+
+    @Test
+    fun `notification tap that starts the session also sends the app launch`() {
+        activityCallback.onActivityResumed(createMockActivity(true))
+
+        runBlocking {
+            verify(mockEventTracker, timeout(VERIFY_TIMEOUT_MS)).sendAppLaunchEvent(
+                eq(AttentiveApi.LaunchType.DIRECT_OPEN),
+                any(),
+                eq(true)
+            )
+        }
+    }
+
+    @Test
+    fun `notification tap while app is open does not send another app launch`() {
+        activityCallback.onActivityResumed(createMockActivity(false))
+        activityCallback.onActivityResumed(createMockActivity(true))
+
+        runBlocking {
+            verify(mockEventTracker, timeout(VERIFY_TIMEOUT_MS)).sendAppLaunchEvent(
+                eq(AttentiveApi.LaunchType.DIRECT_OPEN),
+                any(),
+                eq(false)
+            )
+        }
+    }
+
+    @Test
+    fun `notification tap after return from background sends the app launch`() {
+        activityCallback.onActivityResumed(createMockActivity(false))
+        tracker.onStop(mock<LifecycleOwner>())
+        activityCallback.onActivityResumed(createMockActivity(true))
+
+        runBlocking {
+            verify(mockEventTracker, timeout(VERIFY_TIMEOUT_MS)).sendAppLaunchEvent(
+                eq(AttentiveApi.LaunchType.DIRECT_OPEN),
+                any(),
+                eq(true)
+            )
+        }
+    }
+
+    // --- Recreated activities ---
+
+    @Test
+    fun `activity recreated from saved state does not send a stale DIRECT_OPEN`() {
+        val activity = createMockActivity(true)
+        activityCallback.onActivityCreated(activity, mock<Bundle>())
+        activityCallback.onActivityResumed(activity)
+
+        runBlocking {
+            verify(mockEventTracker, timeout(VERIFY_TIMEOUT_MS)).sendAppLaunchEvent(
+                eq(AttentiveApi.LaunchType.APP_LAUNCHED),
+                any(),
+                any()
+            )
+            verify(mockEventTracker, after(500).never()).sendAppLaunchEvent(
+                eq(AttentiveApi.LaunchType.DIRECT_OPEN),
+                any(),
+                any()
+            )
+        }
+    }
+
+    @Test
+    fun `activity reopened from Recents does not send a stale DIRECT_OPEN`() {
+        val activity = createMockActivity(true, intentFlags = Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
+        activityCallback.onActivityCreated(activity, null)
+        activityCallback.onActivityResumed(activity)
+
+        runBlocking {
+            verify(mockEventTracker, timeout(VERIFY_TIMEOUT_MS)).sendAppLaunchEvent(
+                eq(AttentiveApi.LaunchType.APP_LAUNCHED),
+                any(),
+                any()
+            )
+            verify(mockEventTracker, after(500).never()).sendAppLaunchEvent(
+                eq(AttentiveApi.LaunchType.DIRECT_OPEN),
+                any(),
+                any()
+            )
+        }
+    }
+
+    @Test
+    fun `new activity created from a notification tap sends DIRECT_OPEN`() {
+        val activity = createMockActivity(true)
+        activityCallback.onActivityCreated(activity, null)
+        activityCallback.onActivityResumed(activity)
+
+        runBlocking {
+            verify(mockEventTracker, timeout(VERIFY_TIMEOUT_MS)).sendAppLaunchEvent(
+                eq(AttentiveApi.LaunchType.DIRECT_OPEN),
+                any(),
+                eq(true)
+            )
+        }
     }
 
     private companion object {
