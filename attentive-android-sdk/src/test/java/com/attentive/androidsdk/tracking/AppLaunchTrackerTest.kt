@@ -8,6 +8,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import com.attentive.androidsdk.AttentiveApi
 import com.attentive.androidsdk.AttentiveEventTracker
+import com.attentive.androidsdk.internal.util.Constants
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -293,6 +294,208 @@ class AppLaunchTrackerTest {
 
         assertFalse(data.containsKey(AppLaunchTracker.LAUNCHED_FROM_NOTIFICATION))
         assertEquals("x", data["callback_url"])
+    }
+
+    // --- Full case coverage for MSDK-616 ---
+
+    @Test
+    fun `cold start from notification sends only DIRECT_OPEN`() {
+        activityCallback.onActivityResumed(createMockActivity(true))
+
+        runBlocking {
+            verify(mockEventTracker, timeout(VERIFY_TIMEOUT_MS)).sendAppLaunchEvent(
+                eq(AttentiveApi.LaunchType.DIRECT_OPEN),
+                any()
+            )
+            verify(mockEventTracker, after(500).never()).sendAppLaunchEvent(
+                eq(AttentiveApi.LaunchType.APP_LAUNCHED),
+                any()
+            )
+        }
+    }
+
+    @Test
+    fun `DIRECT_OPEN payload carries the notification data`() {
+        activityCallback.onActivityResumed(
+            createMockActivity(true, mapOf("callback_url" to "x", "message_id" to "42"))
+        )
+
+        runBlocking {
+            verify(mockEventTracker, timeout(VERIFY_TIMEOUT_MS)).sendAppLaunchEvent(
+                eq(AttentiveApi.LaunchType.DIRECT_OPEN),
+                eq(mapOf("callback_url" to "x", "message_id" to "42"))
+            )
+        }
+    }
+
+    @Test
+    fun `two notification taps in one foreground session send two DIRECT_OPENs with their own data`() {
+        activityCallback.onActivityResumed(createMockActivity(false))
+        activityCallback.onActivityResumed(createMockActivity(true, mapOf("first_key" to "a")))
+        activityCallback.onActivityResumed(createMockActivity(true, mapOf("second_key" to "b")))
+
+        runBlocking {
+            verify(mockEventTracker, timeout(VERIFY_TIMEOUT_MS)).sendAppLaunchEvent(
+                eq(AttentiveApi.LaunchType.DIRECT_OPEN),
+                eq(mapOf("first_key" to "a"))
+            )
+            verify(mockEventTracker, timeout(VERIFY_TIMEOUT_MS)).sendAppLaunchEvent(
+                eq(AttentiveApi.LaunchType.DIRECT_OPEN),
+                eq(mapOf("second_key" to "b"))
+            )
+            verify(mockEventTracker, after(500).times(1)).sendAppLaunchEvent(
+                eq(AttentiveApi.LaunchType.APP_LAUNCHED),
+                any()
+            )
+        }
+    }
+
+    @Test
+    fun `in-app navigation after a notification tap sends no APP_LAUNCHED`() {
+        activityCallback.onActivityResumed(createMockActivity(true))
+        runBlocking {
+            verify(mockEventTracker, timeout(VERIFY_TIMEOUT_MS)).sendAppLaunchEvent(
+                eq(AttentiveApi.LaunchType.DIRECT_OPEN),
+                any()
+            )
+        }
+
+        // User moves to another activity in the same foreground session
+        activityCallback.onActivityResumed(createMockActivity(false))
+
+        runBlocking {
+            verify(mockEventTracker, after(500).times(1)).sendAppLaunchEvent(any(), any())
+        }
+    }
+
+    @Test
+    fun `return from background without a notification sends APP_LAUNCHED again`() {
+        val activity = createMockActivity(false)
+        activityCallback.onActivityResumed(activity)
+        runBlocking {
+            verify(mockEventTracker, timeout(VERIFY_TIMEOUT_MS)).sendAppLaunchEvent(
+                eq(AttentiveApi.LaunchType.APP_LAUNCHED),
+                any()
+            )
+        }
+
+        tracker.onStop(mock<LifecycleOwner>())
+        activityCallback.onActivityStopped(activity)
+        activityCallback.onActivityResumed(activity)
+
+        runBlocking {
+            verify(mockEventTracker, timeout(VERIFY_TIMEOUT_MS).times(2)).sendAppLaunchEvent(
+                eq(AttentiveApi.LaunchType.APP_LAUNCHED),
+                any()
+            )
+        }
+    }
+
+    @Test
+    fun `foreground notification tap is sent right away and not again after a return from background`() {
+        activityCallback.onActivityResumed(createMockActivity(false))
+        val tapped = createMockActivity(true)
+        activityCallback.onActivityResumed(tapped)
+
+        // Sent at tap time, not later
+        runBlocking {
+            verify(mockEventTracker, timeout(VERIFY_TIMEOUT_MS)).sendAppLaunchEvent(
+                eq(AttentiveApi.LaunchType.DIRECT_OPEN),
+                any()
+            )
+        }
+
+        // App goes to the background, then the same activity comes back from the launcher
+        tracker.onStop(mock<LifecycleOwner>())
+        activityCallback.onActivityStopped(tapped)
+        activityCallback.onActivityResumed(tapped)
+
+        runBlocking {
+            verify(mockEventTracker, timeout(VERIFY_TIMEOUT_MS).times(2)).sendAppLaunchEvent(
+                eq(AttentiveApi.LaunchType.APP_LAUNCHED),
+                any()
+            )
+            verify(mockEventTracker, after(500).times(1)).sendAppLaunchEvent(
+                eq(AttentiveApi.LaunchType.DIRECT_OPEN),
+                any()
+            )
+        }
+    }
+
+    @Test
+    fun `activity stopped right after a notification tap still sends DIRECT_OPEN`() {
+        // With CLEAR_TOP, the old activity can stop right after the new one resumes, which
+        // clears launchEvents before the IO coroutine runs
+        val activity = createMockActivity(true)
+        activityCallback.onActivityResumed(activity)
+        activityCallback.onActivityStopped(activity)
+
+        runBlocking {
+            verify(mockEventTracker, timeout(VERIFY_TIMEOUT_MS)).sendAppLaunchEvent(
+                eq(AttentiveApi.LaunchType.DIRECT_OPEN),
+                any()
+            )
+        }
+    }
+
+    @Test
+    fun `notification tap removes the launch flag from the intent`() {
+        val activity = createMockActivity(true)
+        activityCallback.onActivityResumed(activity)
+
+        verify(activity.intent).removeExtra(AppLaunchTracker.LAUNCHED_FROM_NOTIFICATION)
+    }
+
+    @Test
+    fun `resume with no intent sends APP_LAUNCHED`() {
+        val activity: Activity = mock() // activity.intent returns null
+        activityCallback.onActivityResumed(activity)
+
+        runBlocking {
+            verify(mockEventTracker, timeout(VERIFY_TIMEOUT_MS)).sendAppLaunchEvent(
+                eq(AttentiveApi.LaunchType.APP_LAUNCHED),
+                any()
+            )
+        }
+    }
+
+    @Test
+    fun `resume with an intent but no extras sends APP_LAUNCHED`() {
+        val activity: Activity = mock()
+        val intent: Intent = mock() // intent.extras returns null
+        whenever(activity.intent).thenReturn(intent)
+        activityCallback.onActivityResumed(activity)
+
+        runBlocking {
+            verify(mockEventTracker, timeout(VERIFY_TIMEOUT_MS)).sendAppLaunchEvent(
+                eq(AttentiveApi.LaunchType.APP_LAUNCHED),
+                any()
+            )
+        }
+    }
+
+    @Test
+    fun `notification title and body are JSON-encoded`() {
+        val data = tracker.buildNotificationData(
+            createMockActivity(
+                true,
+                mapOf(
+                    Constants.KEY_NOTIFICATION_TITLE to "Say \"hi\"",
+                    Constants.KEY_NOTIFICATION_BODY to "line1\nline2",
+                    "other_key" to "a\"b",
+                )
+            ).intent.extras
+        )
+
+        assertEquals("Say \\\"hi\\\"", data[Constants.KEY_NOTIFICATION_TITLE])
+        assertEquals("line1\\nline2", data[Constants.KEY_NOTIFICATION_BODY])
+        // Other keys are passed through unchanged
+        assertEquals("a\"b", data["other_key"])
+    }
+
+    @Test
+    fun `notification data is empty when there are no extras`() {
+        assertEquals(emptyMap<String, String>(), tracker.buildNotificationData(null))
     }
 
     private companion object {
