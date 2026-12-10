@@ -161,11 +161,13 @@ class AttentiveEventTracker private constructor() {
     }
 
     /***
-     * If LaunchType is DIRECT_OPEN then we will send both the direct open and app launch events.
+     * If LaunchType is DIRECT_OPEN then we will send both the direct open and app launch events,
+     * unless [includeAppLaunch] is false (a push tapped while the app is already open).
      */
     internal suspend fun sendAppLaunchEvent(
         launchType: AttentiveApi.LaunchType,
         callbackMap: Map<String, String> = emptyMap(),
+        includeAppLaunch: Boolean = true,
     ) {
         verifyInitialized()
         if (!config.pushEnabled) {
@@ -188,6 +190,7 @@ class AttentiveEventTracker private constructor() {
                         permissionGranted,
                         config.userIdentifiers,
                         config.domain,
+                        includeAppLaunch,
                     )
                 } else {
                     Timber.e("Failed to fetch push token: ${it.exceptionOrNull()?.message}")

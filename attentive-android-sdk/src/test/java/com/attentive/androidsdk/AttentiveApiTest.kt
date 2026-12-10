@@ -598,6 +598,57 @@ class AttentiveApiTest {
     }
 
     @Test
+    fun sendDirectOpenStatus_directOpenWithoutAppLaunch_sendsOnlyDirectOpenEvent() {
+        // Arrange
+        val capturedRequests = mutableListOf<CapturedApiRequest>()
+        val requestLatch = CountDownLatch(1)
+        val interceptorClient = buildInterceptorClient(capturedRequests, requestLatch)
+        val testApi = AttentiveApi(interceptorClient, "games", FakeAttentiveIdentityProvider())
+
+        // Act - a push tapped while the app is already open
+        testApi.sendDirectOpenStatus(
+            AttentiveApi.LaunchType.DIRECT_OPEN,
+            "test-push-token",
+            mapOf("key" to "value"),
+            true,
+            ALL_USER_IDENTIFIERS,
+            DOMAIN,
+            includeAppLaunch = false,
+        )
+        requestLatch.await(5, TimeUnit.SECONDS)
+
+        // Assert
+        val events = JsonParser.parseString(capturedRequests[0].bodyJson).asJsonObject.getAsJsonArray("events")
+        Assert.assertEquals(1, events.size())
+        Assert.assertEquals("o", events[0].asJsonObject.get("ist").asString)
+    }
+
+    @Test
+    fun sendDirectOpenStatus_appLaunched_sendsOnlyAppLaunchedEvent() {
+        // Arrange
+        val capturedRequests = mutableListOf<CapturedApiRequest>()
+        val requestLatch = CountDownLatch(1)
+        val interceptorClient = buildInterceptorClient(capturedRequests, requestLatch)
+        val testApi = AttentiveApi(interceptorClient, "games", FakeAttentiveIdentityProvider())
+
+        // Act
+        testApi.sendDirectOpenStatus(
+            AttentiveApi.LaunchType.APP_LAUNCHED,
+            "test-push-token",
+            emptyMap(),
+            true,
+            ALL_USER_IDENTIFIERS,
+            DOMAIN,
+        )
+        requestLatch.await(5, TimeUnit.SECONDS)
+
+        // Assert
+        val events = JsonParser.parseString(capturedRequests[0].bodyJson).asJsonObject.getAsJsonArray("events")
+        Assert.assertEquals(1, events.size())
+        Assert.assertEquals("al", events[0].asJsonObject.get("ist").asString)
+    }
+
+    @Test
     fun recordEvent_postsToMobileEndpointOnEventsHost() =
         runTest {
             // Arrange

@@ -2,6 +2,7 @@ package com.attentive.androidsdk.tracking
 
 import android.app.Activity
 import android.app.Application
+import android.content.Intent
 import android.os.Bundle
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
@@ -28,7 +29,6 @@ internal class AppLaunchTracker(
     }
 
     val launchEvents = mutableListOf<AttentiveApi.LaunchType>()
-    var dataMap = mutableMapOf<String, String>()
     private var hasSentLaunchEvent = false
 
 
@@ -71,6 +71,13 @@ internal class AppLaunchTracker(
         application.registerActivityLifecycleCallbacks(object :
             Application.ActivityLifecycleCallbacks {
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
+                // A recreated activity, or one reopened from Recents, gets its original launch intent
+                // back with the flag still set. That push open was already sent.
+                val launchedFromHistory =
+                    ((activity.intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+                if (savedInstanceState != null || launchedFromHistory) {
+                    activity.intent?.removeExtra(LAUNCHED_FROM_NOTIFICATION)
+                }
             }
 
             override fun onActivityStarted(activity: Activity) {
@@ -83,53 +90,44 @@ internal class AppLaunchTracker(
             }
 
             override fun onActivityResumed(activity: Activity) {
-                if (hasSentLaunchEvent) return
-                hasSentLaunchEvent = true
-
                 Timber.d("onActivityResumed")
 
                 // Check in onActivityResumed (not onActivityStarted) because onResume always fires
                 // after onNewIntent. This ensures activity.intent is up to date for singleTop/singleTask
                 // activities that call setIntent(intent) in onNewIntent().
-                val wasLaunchedFromNotification = activity.intent?.extras?.run {
-                    getBoolean(LAUNCHED_FROM_NOTIFICATION, false)
-                } == true
+                // Checked on every resume, not just the first, so taps while the app is open count.
+                val extras = activity.intent?.extras
+                val wasLaunchedFromNotification =
+                    extras?.getBoolean(LAUNCHED_FROM_NOTIFICATION, false) == true
 
                 if (wasLaunchedFromNotification) {
                     Timber.d("Launched from notification")
+                    // A tap that starts the session is also the app launch. A tap while the app is open isn't.
+                    val includeAppLaunch = !hasSentLaunchEvent
+                    hasSentLaunchEvent = true
                     launchEvents.add(AttentiveApi.LaunchType.DIRECT_OPEN)
-                    // Clear the flag so subsequent resumes from launcher don't trigger another DIRECT_OPEN
+                    val openData = buildNotificationData(extras)
+                    // So later resumes of this activity don't send another DIRECT_OPEN
                     activity.intent?.removeExtra(LAUNCHED_FROM_NOTIFICATION)
-                }
 
-                CoroutineScope(Dispatchers.IO).launch {
-                    if (launchEvents.contains(AttentiveApi.LaunchType.DIRECT_OPEN)) {
-                        Timber.d("launch even contains DIRECT_OPEN")
-                        activity.intent.extras.run {
-                            if (this != null) {
-                                for (key in keySet()) {
-                                    //All the metadata for the notification is packaged in the launch intent
-                                    //The attentive backend needs these to be sent back to it when a notification is tapped
-                                    //The LAUNCHED_FROM_NOTIFICATION flag is a flag used for internal use only and shouldn't be sent to the backend
-                                    if (key != LAUNCHED_FROM_NOTIFICATION) {
-                                        dataMap[key] = getString(key).toString()
-                                    }
-                                }
-                            }
-                        }
-
-                        jsonEncodeTitleAndBody()
-
+                    CoroutineScope(Dispatchers.IO).launch {
                         Timber.d("Sending DIRECT_OPEN")
                         AttentiveEventTracker.instance.sendAppLaunchEvent(
                             AttentiveApi.LaunchType.DIRECT_OPEN,
-                            dataMap
+                            openData,
+                            includeAppLaunch,
                         )
-                    } else {
-                        Timber.d("Sending APP_LAUNCHED")
-                        AttentiveEventTracker.instance.sendAppLaunchEvent(AttentiveApi.LaunchType.APP_LAUNCHED)
-
                     }
+                    return
+                }
+
+                // One APP_LAUNCHED per foreground session
+                if (hasSentLaunchEvent) return
+                hasSentLaunchEvent = true
+
+                CoroutineScope(Dispatchers.IO).launch {
+                    Timber.d("Sending APP_LAUNCHED")
+                    AttentiveEventTracker.instance.sendAppLaunchEvent(AttentiveApi.LaunchType.APP_LAUNCHED)
                 }
             }
             override fun onActivityPaused(activity: Activity) {}
@@ -138,14 +136,21 @@ internal class AppLaunchTracker(
         })
     }
 
-    fun jsonEncodeTitleAndBody(){
-        dataMap[Constants.Companion.KEY_NOTIFICATION_BODY]?.let {
-            dataMap[Constants.Companion.KEY_NOTIFICATION_BODY] = it.toJsonEncodedString()
+    /** Notification metadata from the launch intent, sent back to the backend with DIRECT_OPEN. */
+    internal fun buildNotificationData(extras: Bundle?): Map<String, String> {
+        val data = mutableMapOf<String, String>()
+        extras?.keySet()?.forEach { key ->
+            if (key != LAUNCHED_FROM_NOTIFICATION) {
+                data[key] = extras.getString(key).toString()
+            }
         }
-
-        dataMap[Constants.Companion.KEY_NOTIFICATION_TITLE]?.let {
-            dataMap[Constants.Companion.KEY_NOTIFICATION_TITLE] = it.toJsonEncodedString()
+        data[Constants.Companion.KEY_NOTIFICATION_BODY]?.let {
+            data[Constants.Companion.KEY_NOTIFICATION_BODY] = it.toJsonEncodedString()
         }
+        data[Constants.Companion.KEY_NOTIFICATION_TITLE]?.let {
+            data[Constants.Companion.KEY_NOTIFICATION_TITLE] = it.toJsonEncodedString()
+        }
+        return data
     }
 
     companion object {

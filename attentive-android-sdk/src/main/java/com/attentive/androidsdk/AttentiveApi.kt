@@ -910,7 +910,8 @@ internal fun sendDirectOpenStatus(
     callbackMap: Map<String, String>,
     permissionGranted: Boolean,
     userIdentifiers: UserIdentifiers,
-    domain: String
+    domain: String,
+    includeAppLaunch: Boolean = true,
 ) {
     sendDirectOpenStatusInternal(
         launchTypes,
@@ -918,7 +919,8 @@ internal fun sendDirectOpenStatus(
         callbackMap,
         permissionGranted,
         userIdentifiers,
-        domain
+        domain,
+        includeAppLaunch,
     )
 }
 
@@ -931,6 +933,7 @@ private fun sendDirectOpenStatusInternal(
     permissionGranted: Boolean,
     userIdentifiers: UserIdentifiers,
     domain: String,
+    includeAppLaunch: Boolean,
 ) {
 
     Timber.d("sendDirectOpenStatusInternal called with launchType: %s", launchType.value)
@@ -966,7 +969,7 @@ private fun sendDirectOpenStatusInternal(
     val events = mutableListOf(
         LaunchEvent(type = launchType.value, data = callbackMap)
     )
-    if (launchType != LaunchType.APP_LAUNCHED) {
+    if (launchType != LaunchType.APP_LAUNCHED && includeAppLaunch) {
         events.add(LaunchEvent(type = LaunchType.APP_LAUNCHED.value, data = callbackMap))
     }
 
