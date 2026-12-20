@@ -1,5 +1,10 @@
 import { Hono } from "hono";
 import {
+  createGitHubDeployment,
+  setGitHubDeploymentStatus,
+  workflowRunUrl,
+} from "./github.js";
+import {
   getBuildInfo,
   getLogs,
   getScreenshot,
@@ -76,6 +81,7 @@ app.post("/api/builds", async (c) => {
     runId?: string | number;
     commitTitle?: string;
     artifactId?: string | number;
+    githubToken?: string;
     artifactToken?: string;
   }>();
 
@@ -87,23 +93,49 @@ app.post("/api/builds", async (c) => {
   if (!/^\d+$/.test(artifactId)) {
     return c.json({ error: "Numeric artifactId is required" }, 400);
   }
-  if (!body.artifactToken || typeof body.artifactToken !== "string") {
-    return c.json({ error: "artifactToken is required" }, 400);
+  const rawToken = body.githubToken ?? body.artifactToken;
+  if (!rawToken || typeof rawToken !== "string") {
+    return c.json({ error: "githubToken is required" }, 400);
   }
+  const githubToken = rawToken.trim();
 
-  const pr = body.pr != null && String(body.pr).trim() !== "" ? String(body.pr).trim() : undefined;
-  const runId = body.runId != null && String(body.runId).trim() !== "" ? String(body.runId).trim() : undefined;
+  const sha = body.sha.trim();
+  const branch = body.branch?.trim() || undefined;
+  const pr =
+    body.pr != null && String(body.pr).trim() !== ""
+      ? String(body.pr).trim()
+      : undefined;
+  const runId =
+    body.runId != null && String(body.runId).trim() !== ""
+      ? String(body.runId).trim()
+      : undefined;
+
+  let deploymentId: number | null = null;
+  try {
+    deploymentId = await createGitHubDeployment({
+      token: githubToken,
+      sha,
+      branch,
+      pr,
+      runId,
+    });
+  } catch (err) {
+    console.error(
+      "createGitHubDeployment failed (continuing with sandbox provision):",
+      err instanceof Error ? err.message : String(err),
+    );
+  }
 
   try {
     const result = await provisionBuild({
-      sha: body.sha.trim(),
-      branch: body.branch?.trim(),
+      sha,
+      branch,
       pr,
       actor: body.actor?.trim(),
       runId,
       commitTitle: body.commitTitle?.trim(),
       artifactId,
-      artifactToken: body.artifactToken.trim(),
+      artifactToken: githubToken,
     });
 
     const origin = new URL(c.req.url).origin;
@@ -113,14 +145,35 @@ app.post("/api/builds", async (c) => {
     if (result.meta.runId) params.set("runId", result.meta.runId);
     const previewUrl = `${origin}/builds/${encodeURIComponent(result.sandboxName)}?${params.toString()}`;
 
+    if (deploymentId != null) {
+      await setGitHubDeploymentStatus({
+        token: githubToken,
+        deploymentId,
+        state: "success",
+        environmentUrl: previewUrl,
+        logUrl: workflowRunUrl(runId),
+        description: `Android 16 preview ready (${result.sandboxName})`,
+      });
+    }
+
     return c.json({
       ...result,
+      deploymentId,
       previewUrl,
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     console.error("provisionBuild failed:", message);
-    return c.json({ error: message }, 500);
+    if (deploymentId != null) {
+      await setGitHubDeploymentStatus({
+        token: githubToken,
+        deploymentId,
+        state: "failure",
+        logUrl: workflowRunUrl(runId),
+        description: "Failed to provision Android 16 preview",
+      });
+    }
+    return c.json({ error: message, deploymentId }, 500);
   }
 });
 

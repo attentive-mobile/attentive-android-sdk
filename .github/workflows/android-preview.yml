@@ -30,26 +30,21 @@ jobs:
     timeout-minutes: 25
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v5.1.0
+      - uses: actions/checkout@v5.1.0
 
-      - name: Set up Java 21
-        uses: actions/setup-java@v5.7.0
+      - uses: actions/setup-java@v5.7.0
         with:
           distribution: temurin
           java-version: "21"
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4.4.3
+      - uses: gradle/actions/setup-gradle@v4.4.3
 
-      - name: Accept Android SDK licenses
+      - name: Build Bonni debug APK
         run: |
           if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
             yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
           fi
-
-      - name: Build Bonni debug APK
-        run: ./gradlew :bonni:assembleDebug --no-daemon
+          ./gradlew :bonni:assembleDebug --no-daemon
 
       - name: Upload Bonni debug APK
         id: upload
@@ -60,122 +55,37 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
-      - name: Create GitHub Deployment
-        id: deployment
-        uses: actions/github-script@v7.1.0
-        with:
-          script: |
-            const sha = context.payload.pull_request?.head?.sha || context.sha;
-            const branch = context.payload.pull_request?.head?.ref || context.ref.replace(/^refs\/heads\//, '');
-            const prNumber = context.payload.pull_request?.number;
-            const isPr = Boolean(prNumber);
-            const envName = isPr ? `android-preview (PR #${prNumber})` : `android-preview (${branch})`;
-
-            const { data: deployment } = await github.rest.repos.createDeployment({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              ref: sha,
-              environment: envName,
-              auto_merge: false,
-              required_contexts: [],
-              transient_environment: isPr,
-              description: `Bonni Android 16 preview for ${sha.slice(0, 7)}`,
-            });
-
-            await github.rest.repos.createDeploymentStatus({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              deployment_id: deployment.id,
-              state: 'in_progress',
-              log_url: `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}`,
-              description: 'Provisioning Android 16 sandbox…',
-            });
-
-            core.setOutput('id', String(deployment.id));
-            core.setOutput('sha', sha);
-            core.setOutput('branch', branch);
-            core.setOutput('pr', prNumber ? String(prNumber) : '');
-
-      - name: Provision Android 16 Sandbox
-        id: provision
-        uses: actions/github-script@v7.1.0
+      - name: Launch Android 16 preview
         env:
           ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
-          HEAD_SHA: ${{ steps.deployment.outputs.sha }}
-          HEAD_BRANCH: ${{ steps.deployment.outputs.branch }}
-          PR_NUMBER: ${{ steps.deployment.outputs.pr }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          script: |
-            const oidcToken = await core.getIDToken();
-            core.setSecret(oidcToken);
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          HEAD_BRANCH: ${{ github.event.pull_request.head.ref || github.ref_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number || '' }}
+          COMMIT_TITLE: ${{ github.event.pull_request.title || github.event.head_commit.message }}
+        run: |
+          set -euo pipefail
+          OIDC_TOKEN=$(curl -fsSL -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -r '.value')
+          echo "::add-mask::$OIDC_TOKEN"
 
-            const commitTitle =
-              context.payload.pull_request?.title ||
-              context.payload.head_commit?.message?.split('\n')[0] ||
-              '';
+          BODY=$(jq -n \
+            --arg sha "$HEAD_SHA" \
+            --arg branch "$HEAD_BRANCH" \
+            --arg pr "$PR_NUMBER" \
+            --arg actor "$GITHUB_ACTOR" \
+            --arg runId "$GITHUB_RUN_ID" \
+            --arg commitTitle "${COMMIT_TITLE%%$'\n'*}" \
+            --arg artifactId "$ARTIFACT_ID" \
+            --arg githubToken "$GITHUB_TOKEN" \
+            '{sha:$sha, branch:$branch, pr:$pr, actor:$actor, runId:$runId, commitTitle:$commitTitle, artifactId:$artifactId, githubToken:$githubToken}')
 
-            const res = await fetch(`${process.env.PREVIEW_APP_URL}/api/builds`, {
-              method: 'POST',
-              headers: {
-                'content-type': 'application/json',
-                'x-vercel-trusted-oidc-idp-token': oidcToken,
-              },
-              body: JSON.stringify({
-                sha: process.env.HEAD_SHA,
-                branch: process.env.HEAD_BRANCH,
-                pr: process.env.PR_NUMBER || undefined,
-                actor: context.actor,
-                runId: String(context.runId),
-                commitTitle,
-                artifactId: process.env.ARTIFACT_ID,
-                artifactToken: process.env.GITHUB_TOKEN,
-              }),
-            });
+          RESPONSE=$(curl -sS -w "\n%{http_code}" -X POST "$PREVIEW_APP_URL/api/builds" \
+            -H "content-type: application/json" \
+            -H "x-vercel-trusted-oidc-idp-token: $OIDC_TOKEN" \
+            --data-binary "$BODY")
 
-            const text = await res.text();
-            if (!res.ok) {
-              core.setFailed(`Preview service returned ${res.status}: ${text.slice(0, 600)}`);
-              return;
-            }
-
-            const data = JSON.parse(text);
-            core.info(`Provisioned sandbox ${data.sandboxName} (boot: ${data.bootSeconds}s, pid: ${data.appPid})`);
-            core.info(`Preview URL: ${data.previewUrl}`);
-            core.setOutput('preview_url', data.previewUrl);
-            core.setOutput('sandbox_name', data.sandboxName);
-
-      - name: Mark GitHub Deployment Ready
-        if: steps.deployment.outputs.id != '' && steps.provision.outputs.preview_url != ''
-        uses: actions/github-script@v7.1.0
-        env:
-          DEPLOYMENT_ID: ${{ steps.deployment.outputs.id }}
-          PREVIEW_URL: ${{ steps.provision.outputs.preview_url }}
-          SANDBOX_NAME: ${{ steps.provision.outputs.sandbox_name }}
-        with:
-          script: |
-            await github.rest.repos.createDeploymentStatus({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              deployment_id: Number(process.env.DEPLOYMENT_ID),
-              state: 'success',
-              environment_url: process.env.PREVIEW_URL,
-              log_url: `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}`,
-              description: `Android 16 preview ready (${process.env.SANDBOX_NAME})`,
-            });
-
-      - name: Mark GitHub Deployment Failed
-        if: failure() && steps.deployment.outputs.id != ''
-        uses: actions/github-script@v7.1.0
-        env:
-          DEPLOYMENT_ID: ${{ steps.deployment.outputs.id }}
-        with:
-          script: |
-            await github.rest.repos.createDeploymentStatus({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              deployment_id: Number(process.env.DEPLOYMENT_ID),
-              state: 'failure',
-              log_url: `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}`,
-              description: 'Failed to provision Android 16 preview',
-            });
+          HTTP_CODE=$(printf '%s' "$RESPONSE" | tail -n1)
+          RESP_BODY=$(printf '%s' "$RESPONSE" | sed '$d')
+          echo "$RESP_BODY"
+          test "$HTTP_CODE" -ge 200 -a "$HTTP_CODE" -lt 300
