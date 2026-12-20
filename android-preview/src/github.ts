@@ -84,7 +84,7 @@ export async function setGitHubDeploymentStatus(input: {
 
   if (!res.ok) {
     const body = await res.text().catch(() => "");
-    console.error(
+    throw new Error(
       `GitHub createDeploymentStatus(${input.state}) failed (${res.status}): ${body.slice(0, 300)}`,
     );
   }

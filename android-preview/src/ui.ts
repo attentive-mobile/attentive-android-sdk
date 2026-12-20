@@ -472,7 +472,9 @@ export function renderBuildPage(input: {
       stopBtn.disabled = true;
       setStatus("booting", "stopping…");
       try {
-        await fetch("/api/builds/" + encodeURIComponent(SANDBOX_NAME) + "/stop", { method: "POST" });
+        const res = await fetch("/api/builds/" + encodeURIComponent(SANDBOX_NAME) + "/stop", { method: "POST" });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
         setStatus("", "stopped");
         setControlsEnabled(false);
         clearInterval(logTimer);
@@ -483,7 +485,9 @@ export function renderBuildPage(input: {
         overlayTitle.textContent = "Sandbox stopped";
         overlayMsg.textContent = "State is snapshotted. Click Start / Reconnect to resume (~5s).";
       } catch (err) {
-        setStatus("error", "error");
+        setStatus("error", "stop failed");
+        stopBtn.disabled = false;
+        sessionNote.textContent = "Stop failed: " + err.message;
       }
     }
 

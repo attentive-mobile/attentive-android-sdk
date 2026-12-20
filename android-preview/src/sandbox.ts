@@ -215,7 +215,26 @@ async function installApk(sandbox: Sandbox): Promise<void> {
   });
   if (withGrant.exitCode === 0) return;
 
-  await runChecked(sandbox, "adb", ["install", "-r", APK_PATH]);
+  const grantErr = (await withGrant.stderr()) + (await withGrant.stdout());
+  if (/INSTALL_FAILED_UPDATE_INCOMPATIBLE|SIGNATURES/i.test(grantErr)) {
+    await sandbox.runCommand({ cmd: "adb", args: ["uninstall", APP_PACKAGE] });
+    const cleanGrant = await sandbox.runCommand({
+      cmd: "adb",
+      args: ["install", "-g", APK_PATH],
+    });
+    if (cleanGrant.exitCode === 0) return;
+    await runChecked(sandbox, "adb", ["install", APK_PATH]);
+    return;
+  }
+
+  const plainReplace = await sandbox.runCommand({
+    cmd: "adb",
+    args: ["install", "-r", APK_PATH],
+  });
+  if (plainReplace.exitCode === 0) return;
+
+  await sandbox.runCommand({ cmd: "adb", args: ["uninstall", APP_PACKAGE] });
+  await runChecked(sandbox, "adb", ["install", APK_PATH]);
 }
 
 async function launchBonni(
@@ -474,6 +493,12 @@ export async function provisionBuild(
     throw new Error("Invalid commit SHA");
   }
 
+  // Validate and resolve the artifact download URL before allocating an 8-vCPU sandbox.
+  const signedUrl = await resolveGithubArtifactUrl(
+    input.artifactId,
+    input.artifactToken,
+  );
+
   const sandboxName = sandboxNameForSha(input.sha);
   const tags = buildTags(input);
 
@@ -495,37 +520,6 @@ export async function provisionBuild(
     resume: true,
   });
 
-  const signedUrl = await resolveGithubArtifactUrl(
-    input.artifactId,
-    input.artifactToken,
-  );
-
-  await runChecked(
-    sandbox,
-    "bash",
-    [
-      "-lc",
-      [
-        "set -euo pipefail",
-        "mkdir -p /tmp/bonni",
-        'curl -fsSL "$ARTIFACT_URL" -o /tmp/bonni/artifact.zip',
-        `python3 -c '
-import glob, shutil, zipfile
-with zipfile.ZipFile("/tmp/bonni/artifact.zip") as zf:
-    zf.extractall("/tmp/bonni")
-apks = sorted(glob.glob("/tmp/bonni/**/*.apk", recursive=True))
-if not apks:
-    raise SystemExit("No .apk found in artifact archive")
-if apks[0] != "${APK_PATH}":
-    shutil.move(apks[0], "${APK_PATH}")
-'`,
-        "rm -f /tmp/bonni/artifact.zip",
-        `test -s "${APK_PATH}"`,
-      ].join("\n"),
-    ],
-    { ARTIFACT_URL: signedUrl },
-  );
-
   const meta: BuildMeta = {
     sandboxName,
     sha: input.sha,
@@ -537,17 +531,63 @@ if apks[0] != "${APK_PATH}":
     artifactId: input.artifactId,
     builtAt: new Date().toISOString(),
   };
-  await sandbox.fs.writeFile(META_PATH, JSON.stringify(meta, null, 2));
 
-  const { bootSeconds } = await bootAndroid(sandbox);
-  await installApk(sandbox);
-  const appPid = await launchBonni(sandbox, true);
+  // Serialize APK download, extraction, metadata write, boot, and install per sandbox
+  // so concurrent builds for the same SHA (e.g. push + PR) never collide on temp files.
+  const domain = sandbox.domain(ANDROID_PORT);
+  const out = await runChecked(
+    sandbox,
+    "bash",
+    [
+      "-lc",
+      [
+        "set -euo pipefail",
+        "mkdir -p /tmp/bonni",
+        "exec 9>/tmp/bonni/provision.lock",
+        "flock 9",
+        "STAGE=$(mktemp -d /tmp/bonni/stage.XXXXXX)",
+        'trap "rm -rf \"$STAGE\"" EXIT',
+        'curl -fsSL "$ARTIFACT_URL" -o "$STAGE/artifact.zip"',
+        `python3 -c '
+import glob, os, shutil, sys, zipfile
+stage = sys.argv[1]
+with zipfile.ZipFile(os.path.join(stage, "artifact.zip")) as zf:
+    zf.extractall(stage)
+apks = sorted(glob.glob(os.path.join(stage, "**", "*.apk"), recursive=True))
+if not apks:
+    raise SystemExit("No .apk found in artifact archive")
+shutil.move(apks[0], "${APK_PATH}.tmp")
+os.replace("${APK_PATH}.tmp", "${APK_PATH}")
+' "$STAGE"`,
+        `test -s "${APK_PATH}"`,
+        `printf '%s' "$META_JSON" > "${META_PATH}.tmp" && mv -f "${META_PATH}.tmp" "${META_PATH}"`,
+        'if ! OUT=$(android-up --wait --url "$SANDBOX_DOMAIN" 2>&1); then OUT=$(android-up --wait --restart --url "$SANDBOX_DOMAIN"); fi',
+        `if ! adb install -r -g "${APK_PATH}" >/dev/null 2>&1; then`,
+        `  adb uninstall "${APP_PACKAGE}" >/dev/null 2>&1 || true`,
+        `  adb install -g "${APK_PATH}" >/dev/null 2>&1 || adb install "${APK_PATH}"`,
+        "fi",
+        `adb shell am force-stop "${APP_PACKAGE}" || true`,
+        `adb shell am start -W -n "${APP_ACTIVITY}" >/dev/null`,
+        `PID=$(adb shell pidof "${APP_PACKAGE}" | tr -d '\\r\\n' || true)`,
+        'printf "%s\\nAPP_PID=%s\\n" "$OUT" "$PID"',
+      ].join("\n"),
+    ],
+    {
+      ARTIFACT_URL: signedUrl,
+      META_JSON: JSON.stringify(meta, null, 2),
+      SANDBOX_DOMAIN: domain,
+    },
+  );
+
+  const parsed = parseAndroidUp(out);
+  const pidMatch = out.match(/^APP_PID=(\S+)/m);
+  const appPid = pidMatch?.[1] ?? null;
 
   return {
     sandboxName,
     sha: input.sha,
     status: sandbox.status,
-    bootSeconds,
+    bootSeconds: parsed.bootSeconds,
     appPid,
     expiresAt: sandbox.expiresAt?.toISOString() ?? null,
     meta,

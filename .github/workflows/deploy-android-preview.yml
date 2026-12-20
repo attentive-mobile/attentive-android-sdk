@@ -28,15 +28,16 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5.1.0
 
+      - name: Install pinned Vercel CLI
+        working-directory: android-preview
+        run: npm ci --no-audit --no-fund
+
       - name: Authenticate Vercel CLI via OIDC
         uses: vercel/authenticate-cli-action@v1.0.0
         with:
           team: team_1JbqtvN9QUYU0nXcWyO7RRkM
           policy: pol_8f303d92-4c60-4f64-9617-1909f4c2bc57
 
-      - name: Install Vercel CLI
-        run: npm install --global vercel@latest
-
       - name: Deploy to Vercel production
         working-directory: android-preview
-        run: vercel deploy --prod --yes
+        run: npx --no-install vercel deploy --prod --yes

@@ -119,14 +119,7 @@ app.post("/api/builds", async (c) => {
       pr,
       runId,
     });
-  } catch (err) {
-    console.error(
-      "createGitHubDeployment failed (continuing with sandbox provision):",
-      err instanceof Error ? err.message : String(err),
-    );
-  }
 
-  try {
     const result = await provisionBuild({
       sha,
       branch,
@@ -145,16 +138,14 @@ app.post("/api/builds", async (c) => {
     if (result.meta.runId) params.set("runId", result.meta.runId);
     const previewUrl = `${origin}/builds/${encodeURIComponent(result.sandboxName)}?${params.toString()}`;
 
-    if (deploymentId != null) {
-      await setGitHubDeploymentStatus({
-        token: githubToken,
-        deploymentId,
-        state: "success",
-        environmentUrl: previewUrl,
-        logUrl: workflowRunUrl(runId),
-        description: `Android 16 preview ready (${result.sandboxName})`,
-      });
-    }
+    await setGitHubDeploymentStatus({
+      token: githubToken,
+      deploymentId,
+      state: "success",
+      environmentUrl: previewUrl,
+      logUrl: workflowRunUrl(runId),
+      description: `Android 16 preview ready (${result.sandboxName})`,
+    });
 
     return c.json({
       ...result,
@@ -171,6 +162,11 @@ app.post("/api/builds", async (c) => {
         state: "failure",
         logUrl: workflowRunUrl(runId),
         description: "Failed to provision Android 16 preview",
+      }).catch((statusErr) => {
+        console.error(
+          "Failed to mark GitHub deployment as failure:",
+          statusErr instanceof Error ? statusErr.message : String(statusErr),
+        );
       });
     }
     return c.json({ error: message, deploymentId }, 500);
