@@ -1,0 +1,93 @@
+name: Android Preview
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  push:
+    branches:
+      - main
+      - develop
+  workflow_dispatch:
+
+concurrency:
+  group: android-preview-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  actions: read
+  deployments: write
+  id-token: write
+
+env:
+  PREVIEW_APP_URL: https://bonni-preview.vercel.app
+
+jobs:
+  preview:
+    name: Build Bonni & Launch Android Preview
+    runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    timeout-minutes: 25
+
+    steps:
+      - uses: actions/checkout@v5.1.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - uses: actions/setup-java@v5.7.0
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@v4.4.3
+
+      - name: Build Bonni debug APK
+        run: |
+          if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          fi
+          ./gradlew :bonni:assembleDebug --no-daemon
+
+      - name: Upload Bonni debug APK
+        id: upload
+        uses: actions/upload-artifact@v4.6.2
+        with:
+          name: bonni-debug-${{ github.event.pull_request.head.sha || github.sha }}
+          path: bonni/build/outputs/apk/debug/bonni-debug.apk
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Launch Android 16 preview
+        env:
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          HEAD_BRANCH: ${{ github.event.pull_request.head.ref || github.ref_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number || '' }}
+          COMMIT_TITLE: ${{ github.event.pull_request.title || github.event.head_commit.message }}
+        run: |
+          set -euo pipefail
+          OIDC_TOKEN=$(curl -fsSL -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -r '.value')
+          echo "::add-mask::$OIDC_TOKEN"
+
+          BODY=$(jq -n \
+            --arg sha "$HEAD_SHA" \
+            --arg branch "$HEAD_BRANCH" \
+            --arg pr "$PR_NUMBER" \
+            --arg actor "$GITHUB_ACTOR" \
+            --arg runId "$GITHUB_RUN_ID" \
+            --arg commitTitle "${COMMIT_TITLE%%$'\n'*}" \
+            --arg artifactId "$ARTIFACT_ID" \
+            --arg githubToken "$GITHUB_TOKEN" \
+            '{sha:$sha, branch:$branch, pr:$pr, actor:$actor, runId:$runId, commitTitle:$commitTitle, artifactId:$artifactId, githubToken:$githubToken}')
+
+          RESPONSE=$(curl -sS -w "\n%{http_code}" -X POST "$PREVIEW_APP_URL/api/builds" \
+            -H "content-type: application/json" \
+            -H "x-vercel-trusted-oidc-idp-token: $OIDC_TOKEN" \
+            --data-binary "$BODY")
+
+          HTTP_CODE=$(printf '%s' "$RESPONSE" | tail -n1)
+          RESP_BODY=$(printf '%s' "$RESPONSE" | sed '$d')
+          echo "$RESP_BODY"
+          test "$HTTP_CODE" -ge 200 -a "$HTTP_CODE" -lt 300

@@ -1,0 +1,43 @@
+name: Deploy Android Preview Service
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "android-preview/**"
+      - ".github/workflows/deploy-android-preview.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-android-preview-service
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  deploy:
+    name: Deploy bonni-preview to Vercel
+    runs-on: ubuntu-latest
+    env:
+      VERCEL_PROJECT_ID: prj_vh8AAHomA6C4y0NEdDOX7CjJtQ3H
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5.1.0
+
+      - name: Install pinned Vercel CLI
+        working-directory: android-preview
+        run: npm ci --no-audit --no-fund
+
+      - name: Authenticate Vercel CLI via OIDC
+        uses: vercel/authenticate-cli-action@v1.0.0
+        with:
+          team: team_1JbqtvN9QUYU0nXcWyO7RRkM
+          policy: pol_8f303d92-4c60-4f64-9617-1909f4c2bc57
+
+      - name: Deploy to Vercel production
+        working-directory: android-preview
+        run: npx --no-install vercel deploy --prod --yes
