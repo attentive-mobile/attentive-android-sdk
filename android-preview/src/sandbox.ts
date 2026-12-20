@@ -1,0 +1,516 @@
+import { Sandbox } from "@vercel/sandbox";
+
+export const GITHUB_REPO = "attentive-mobile/attentive-android-sdk";
+export const ANDROID_IMAGE = "vercel-labs/sandbox/android:latest";
+export const ANDROID_PORT = 8080;
+export const APP_PACKAGE = "com.attentive.bonni";
+export const APP_ACTIVITY = "com.attentive.bonni/.MainActivity";
+export const SANDBOX_PREFIX = "bonni-";
+
+const APK_PATH = "/tmp/bonni/bonni-debug.apk";
+const META_PATH = "/tmp/bonni/meta.json";
+const SANDBOX_TIMEOUT_MS = 15 * 60 * 1000;
+const SNAPSHOT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+export interface BuildMeta {
+  sandboxName: string;
+  sha: string;
+  branch?: string;
+  pr?: string;
+  actor?: string;
+  runId?: string;
+  commitTitle?: string;
+  artifactId?: string;
+  builtAt: string;
+}
+
+export interface ProvisionInput {
+  sha: string;
+  branch?: string;
+  pr?: string;
+  actor?: string;
+  runId?: string;
+  commitTitle?: string;
+  artifactId: string;
+  artifactToken: string;
+}
+
+export interface ProvisionResult {
+  sandboxName: string;
+  sha: string;
+  status: string;
+  bootSeconds: number | null;
+  appPid: string | null;
+  expiresAt: string | null;
+  meta: BuildMeta;
+}
+
+export interface SessionStartResult {
+  sandboxName: string;
+  status: string;
+  liveUrl: string;
+  bootSeconds: number | null;
+  appPid: string | null;
+  expiresAt: string | null;
+  meta: BuildMeta;
+}
+
+export interface BuildSummary {
+  sandboxName: string;
+  status: string;
+  createdAt: string;
+  updatedAt: string;
+  expiresAt: string | null;
+  tags: Record<string, string>;
+}
+
+export function sandboxNameForSha(sha: string): string {
+  return `${SANDBOX_PREFIX}${sha.toLowerCase().slice(0, 12)}`;
+}
+
+export function isValidSandboxName(name: string): boolean {
+  return /^bonni-[a-z0-9][a-z0-9-]{2,40}$/.test(name);
+}
+
+export function isValidSha(sha: string): boolean {
+  return /^[0-9a-fA-F]{7,40}$/.test(sha);
+}
+
+function sanitizeTag(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  const cleaned = value.trim().slice(0, 100);
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
+function buildTags(input: {
+  sha: string;
+  branch?: string;
+  pr?: string;
+  actor?: string;
+  runId?: string;
+}): Record<string, string> {
+  const entries: Array<[string, string | undefined]> = [
+    ["sha", sanitizeTag(input.sha)],
+    ["branch", sanitizeTag(input.branch)],
+    ["pr", sanitizeTag(input.pr)],
+    ["actor", sanitizeTag(input.actor)],
+    ["runId", sanitizeTag(input.runId)],
+  ];
+  const tags: Record<string, string> = {};
+  for (const [k, v] of entries) {
+    if (v) tags[k] = v;
+  }
+  return tags;
+}
+
+function parseAndroidUp(output: string): {
+  liveUrl: string | null;
+  bootSeconds: number | null;
+} {
+  const urlMatch = output.match(/^LIVE_URL=(\S+)/m);
+  const bootMatch = output.match(/^BOOT_SECONDS=(\d+)/m);
+  return {
+    liveUrl: urlMatch?.[1] ?? null,
+    bootSeconds: bootMatch ? Number(bootMatch[1]) : null,
+  };
+}
+
+async function resolveGithubArtifactUrl(
+  artifactId: string,
+  token: string,
+): Promise<string> {
+  if (!/^\d+$/.test(artifactId)) {
+    throw new Error("Invalid artifactId");
+  }
+  const apiUrl = `https://api.github.com/repos/${GITHUB_REPO}/actions/artifacts/${artifactId}/zip`;
+  const res = await fetch(apiUrl, {
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: "application/vnd.github+json",
+      "User-Agent": "bonni-preview",
+    },
+    redirect: "manual",
+  });
+
+  if (res.status !== 302 && res.status !== 301) {
+    const body = await res.text().catch(() => "");
+    throw new Error(
+      `GitHub artifact lookup failed (${res.status}): ${body.slice(0, 300)}`,
+    );
+  }
+
+  const location = res.headers.get("location");
+  if (!location) {
+    throw new Error("GitHub artifact redirect missing Location header");
+  }
+
+  const parsed = new URL(location);
+  if (parsed.protocol !== "https:") {
+    throw new Error("Refusing non-HTTPS artifact redirect URL");
+  }
+  return parsed.toString();
+}
+
+async function runChecked(
+  sandbox: Sandbox,
+  cmd: string,
+  args: string[],
+  env?: Record<string, string>,
+): Promise<string> {
+  const result = await sandbox.runCommand({ cmd, args, env });
+  const stdout = await result.stdout();
+  if (result.exitCode !== 0) {
+    const stderr = await result.stderr();
+    throw new Error(
+      `${cmd} ${args.join(" ")} failed (exit ${result.exitCode}): ${(stderr || stdout).slice(-1000)}`,
+    );
+  }
+  return stdout;
+}
+
+async function bootAndroid(
+  sandbox: Sandbox,
+  options?: { reset?: boolean },
+): Promise<{ liveUrl: string; bootSeconds: number | null }> {
+  const domain = sandbox.domain(ANDROID_PORT);
+  const baseArgs = options?.reset
+    ? ["--wait", "--reset", "--url", domain]
+    : ["--wait", "--url", domain];
+
+  let result = await sandbox.runCommand({ cmd: "android-up", args: baseArgs });
+  if (result.exitCode !== 0 && !options?.reset) {
+    result = await sandbox.runCommand({
+      cmd: "android-up",
+      args: ["--wait", "--restart", "--url", domain],
+    });
+  }
+
+  const stdout = await result.stdout();
+  if (result.exitCode !== 0) {
+    const stderr = await result.stderr();
+    throw new Error(
+      `android-up failed (exit ${result.exitCode}): ${(stderr || stdout).slice(-1200)}`,
+    );
+  }
+
+  const parsed = parseAndroidUp(stdout);
+  if (!parsed.liveUrl) {
+    throw new Error(`android-up did not return LIVE_URL:\n${stdout.slice(-600)}`);
+  }
+  return { liveUrl: parsed.liveUrl, bootSeconds: parsed.bootSeconds };
+}
+
+async function installApk(sandbox: Sandbox): Promise<void> {
+  const withGrant = await sandbox.runCommand({
+    cmd: "adb",
+    args: ["install", "-r", "-g", APK_PATH],
+  });
+  if (withGrant.exitCode === 0) return;
+
+  await runChecked(sandbox, "adb", ["install", "-r", APK_PATH]);
+}
+
+async function launchBonni(
+  sandbox: Sandbox,
+  forceRestart = false,
+): Promise<string | null> {
+  if (forceRestart) {
+    await sandbox.runCommand({
+      cmd: "adb",
+      args: ["shell", "am", "force-stop", APP_PACKAGE],
+    });
+  }
+  await runChecked(sandbox, "adb", [
+    "shell",
+    "am",
+    "start",
+    "-W",
+    "-n",
+    APP_ACTIVITY,
+  ]);
+  const pidRes = await sandbox.runCommand({
+    cmd: "adb",
+    args: ["shell", "pidof", APP_PACKAGE],
+  });
+  const pid = (await pidRes.stdout()).trim();
+  return pid.length > 0 ? pid : null;
+}
+
+async function readMeta(sandbox: Sandbox): Promise<BuildMeta> {
+  const tags = sandbox.tags ?? {};
+  const fallback: BuildMeta = {
+    sandboxName: sandbox.name,
+    sha: tags.sha ?? sandbox.name.replace(SANDBOX_PREFIX, ""),
+    branch: tags.branch,
+    pr: tags.pr,
+    actor: tags.actor,
+    runId: tags.runId,
+    builtAt: sandbox.createdAt.toISOString(),
+  };
+
+  try {
+    const raw = await sandbox.fs.readFile(META_PATH, "utf8");
+    const parsed = JSON.parse(raw) as Partial<BuildMeta>;
+    return { ...fallback, ...parsed, sandboxName: sandbox.name };
+  } catch {
+    return fallback;
+  }
+}
+
+export async function provisionBuild(
+  input: ProvisionInput,
+): Promise<ProvisionResult> {
+  if (!isValidSha(input.sha)) {
+    throw new Error("Invalid commit SHA");
+  }
+
+  const sandboxName = sandboxNameForSha(input.sha);
+  const tags = buildTags(input);
+
+  const sandbox = await Sandbox.getOrCreate({
+    name: sandboxName,
+    image: ANDROID_IMAGE,
+    ports: [ANDROID_PORT],
+    resources: { vcpus: 8 },
+    region: "iad1",
+    timeout: SANDBOX_TIMEOUT_MS,
+    persistent: true,
+    snapshotExpiration: SNAPSHOT_TTL_MS,
+    keepLastSnapshots: {
+      count: 1,
+      expiration: SNAPSHOT_TTL_MS,
+      deleteEvicted: true,
+    },
+    tags,
+    resume: true,
+  });
+
+  const signedUrl = await resolveGithubArtifactUrl(
+    input.artifactId,
+    input.artifactToken,
+  );
+
+  await runChecked(
+    sandbox,
+    "bash",
+    [
+      "-lc",
+      [
+        "set -euo pipefail",
+        "mkdir -p /tmp/bonni",
+        'curl -fsSL "$ARTIFACT_URL" -o /tmp/bonni/artifact.zip',
+        `python3 -c '
+import glob, shutil, zipfile
+with zipfile.ZipFile("/tmp/bonni/artifact.zip") as zf:
+    zf.extractall("/tmp/bonni")
+apks = sorted(glob.glob("/tmp/bonni/**/*.apk", recursive=True))
+if not apks:
+    raise SystemExit("No .apk found in artifact archive")
+if apks[0] != "${APK_PATH}":
+    shutil.move(apks[0], "${APK_PATH}")
+'`,
+        "rm -f /tmp/bonni/artifact.zip",
+        `test -s "${APK_PATH}"`,
+      ].join("\n"),
+    ],
+    { ARTIFACT_URL: signedUrl },
+  );
+
+  const meta: BuildMeta = {
+    sandboxName,
+    sha: input.sha,
+    branch: input.branch,
+    pr: input.pr,
+    actor: input.actor,
+    runId: input.runId,
+    commitTitle: input.commitTitle?.slice(0, 200),
+    artifactId: input.artifactId,
+    builtAt: new Date().toISOString(),
+  };
+  await sandbox.fs.writeFile(META_PATH, JSON.stringify(meta, null, 2));
+
+  const { bootSeconds } = await bootAndroid(sandbox);
+  await installApk(sandbox);
+  const appPid = await launchBonni(sandbox, true);
+
+  return {
+    sandboxName,
+    sha: input.sha,
+    status: sandbox.status,
+    bootSeconds,
+    appPid,
+    expiresAt: sandbox.expiresAt?.toISOString() ?? null,
+    meta,
+  };
+}
+
+export async function startSession(
+  name: string,
+  options?: { reset?: boolean },
+): Promise<SessionStartResult> {
+  if (!isValidSandboxName(name)) {
+    throw new Error("Invalid sandbox name");
+  }
+
+  const sandbox = await Sandbox.get({ name, resume: true });
+  const { liveUrl, bootSeconds } = await bootAndroid(sandbox, options);
+
+  if (options?.reset) {
+    await installApk(sandbox);
+  }
+
+  const pidCheck = await sandbox.runCommand({
+    cmd: "adb",
+    args: ["shell", "pidof", APP_PACKAGE],
+  });
+  let appPid = (await pidCheck.stdout()).trim() || null;
+  if (!appPid || options?.reset) {
+    appPid = await launchBonni(sandbox, Boolean(options?.reset));
+  }
+
+  const meta = await readMeta(sandbox);
+
+  return {
+    sandboxName: sandbox.name,
+    status: sandbox.status,
+    liveUrl,
+    bootSeconds,
+    appPid,
+    expiresAt: sandbox.expiresAt?.toISOString() ?? null,
+    meta,
+  };
+}
+
+export async function getBuildInfo(name: string): Promise<BuildSummary> {
+  if (!isValidSandboxName(name)) {
+    throw new Error("Invalid sandbox name");
+  }
+  const sandbox = await Sandbox.get({ name, resume: false });
+  return {
+    sandboxName: sandbox.name,
+    status: sandbox.status,
+    createdAt: sandbox.createdAt.toISOString(),
+    updatedAt: sandbox.updatedAt.toISOString(),
+    expiresAt: sandbox.expiresAt?.toISOString() ?? null,
+    tags: sandbox.tags ?? {},
+  };
+}
+
+export async function stopSession(name: string): Promise<{ status: string }> {
+  if (!isValidSandboxName(name)) {
+    throw new Error("Invalid sandbox name");
+  }
+  const sandbox = await Sandbox.get({ name, resume: false });
+  if (sandbox.status === "running" || sandbox.status === "pending") {
+    await sandbox.stop();
+  }
+  return { status: sandbox.status };
+}
+
+export async function relaunchApp(
+  name: string,
+  deepLink?: string,
+): Promise<{ appPid: string | null }> {
+  if (!isValidSandboxName(name)) {
+    throw new Error("Invalid sandbox name");
+  }
+  const sandbox = await Sandbox.get({ name, resume: false });
+  if (sandbox.status !== "running") {
+    throw new Error("Sandbox is not running");
+  }
+
+  if (deepLink) {
+    const trimmed = deepLink.trim();
+    if (!/^(bonni|https?):\/\/\S+$/.test(trimmed)) {
+      throw new Error("Deep link must start with bonni://, http://, or https://");
+    }
+    await runChecked(sandbox, "adb", [
+      "shell",
+      "am",
+      "start",
+      "-W",
+      "-a",
+      "android.intent.action.VIEW",
+      "-d",
+      trimmed,
+    ]);
+    const pidRes = await sandbox.runCommand({
+      cmd: "adb",
+      args: ["shell", "pidof", APP_PACKAGE],
+    });
+    return { appPid: (await pidRes.stdout()).trim() || null };
+  }
+
+  const appPid = await launchBonni(sandbox, true);
+  return { appPid };
+}
+
+export async function getLogs(
+  name: string,
+  filter: "attentive" | "errors" | "all",
+  lines = 250,
+): Promise<{ status: string; lines: string[] }> {
+  if (!isValidSandboxName(name)) {
+    throw new Error("Invalid sandbox name");
+  }
+  const sandbox = await Sandbox.get({ name, resume: false });
+  if (sandbox.status !== "running") {
+    return { status: sandbox.status, lines: [] };
+  }
+
+  const clampedLines = Math.max(20, Math.min(1000, lines));
+  const raw = await runChecked(sandbox, "adb", [
+    "logcat",
+    "-d",
+    "-v",
+    "time",
+    "-t",
+    String(clampedLines),
+  ]);
+
+  let out = raw.split(/\r?\n/).filter((line) => line.length > 0);
+  if (filter === "attentive") {
+    out = out.filter((line) =>
+      /attentive|bonni|com\.attentive|okhttp|AndroidRuntime|FATAL/i.test(line),
+    );
+  } else if (filter === "errors") {
+    out = out.filter((line) =>
+      /\s[EF]\/|AndroidRuntime|FATAL|Exception/i.test(line),
+    );
+  }
+
+  return { status: sandbox.status, lines: out };
+}
+
+export async function getScreenshot(name: string): Promise<Buffer> {
+  if (!isValidSandboxName(name)) {
+    throw new Error("Invalid sandbox name");
+  }
+  const sandbox = await Sandbox.get({ name, resume: false });
+  if (sandbox.status !== "running") {
+    throw new Error("Sandbox is not running");
+  }
+  await runChecked(sandbox, "bash", [
+    "-lc",
+    "adb shell screencap -p /data/local/tmp/preview.png && adb pull /data/local/tmp/preview.png /tmp/preview.png >/dev/null",
+  ]);
+  return sandbox.fs.readFile("/tmp/preview.png");
+}
+
+export async function listBuilds(): Promise<BuildSummary[]> {
+  const result = await Sandbox.list({
+    namePrefix: SANDBOX_PREFIX,
+    limit: 30,
+  });
+
+  return result.sandboxes
+    .map((sbx) => ({
+      sandboxName: sbx.name,
+      status: sbx.status,
+      createdAt: new Date(sbx.createdAt).toISOString(),
+      updatedAt: new Date(sbx.updatedAt).toISOString(),
+      expiresAt: sbx.expiresAt ? new Date(sbx.expiresAt).toISOString() : null,
+      tags: sbx.tags ?? {},
+    }))
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
