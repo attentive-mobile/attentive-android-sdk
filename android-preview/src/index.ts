@@ -43,13 +43,19 @@ app.get("/builds/:name", async (c) => {
     return c.text(`Sandbox "${name}" not found or expired.`, 404);
   }
 
+  const querySha = c.req.query("sha");
+  const queryPr = c.req.query("pr");
+  const queryRunId = c.req.query("runId");
+
   return c.html(
     renderBuildPage({
       sandboxName: name,
-      sha: c.req.query("sha") ?? tags.sha,
-      branch: c.req.query("branch") ?? tags.branch,
-      pr: c.req.query("pr") ?? tags.pr,
-      runId: c.req.query("runId") ?? tags.runId,
+      sha: tags.sha ?? (querySha && isValidSha(querySha) ? querySha : undefined),
+      branch: tags.branch ?? c.req.query("branch"),
+      pr: tags.pr ?? (queryPr && /^\d+$/.test(queryPr) ? queryPr : undefined),
+      runId:
+        tags.runId ??
+        (queryRunId && /^\d+$/.test(queryRunId) ? queryRunId : undefined),
       actor: tags.actor,
       initialStatus,
     }),

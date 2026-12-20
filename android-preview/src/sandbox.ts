@@ -637,18 +637,26 @@ export async function relaunchApp(
 
   if (deepLink) {
     const trimmed = deepLink.trim();
-    if (!/^(bonni|https?):\/\/\S+$/.test(trimmed)) {
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      throw new Error("Invalid deep link URL");
+    }
+    if (
+      parsed.protocol !== "bonni:" &&
+      parsed.protocol !== "http:" &&
+      parsed.protocol !== "https:"
+    ) {
       throw new Error("Deep link must start with bonni://, http://, or https://");
     }
+    if (/[\r\n\0]/.test(trimmed)) {
+      throw new Error("Deep link contains invalid control characters");
+    }
+    const quotedUri = `'${trimmed.replaceAll("'", "'\\''")}'`;
     await runChecked(sandbox, "adb", [
       "shell",
-      "am",
-      "start",
-      "-W",
-      "-a",
-      "android.intent.action.VIEW",
-      "-d",
-      trimmed,
+      `am start -W -a android.intent.action.VIEW -d ${quotedUri}`,
     ]);
     const pidRes = await sandbox.runCommand({
       cmd: "adb",
