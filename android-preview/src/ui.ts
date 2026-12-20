@@ -443,7 +443,7 @@ export function renderBuildPage(input: {
         setControlsEnabled(true);
         openViewerBtn.href = data.liveUrl;
         openViewerBtn.style.display = "inline-flex";
-        phoneFrame.src = data.liveUrl;
+        phoneFrame.src = data.embedUrl || data.liveUrl;
         phoneFrame.style.display = "block";
         phoneOverlay.style.display = "none";
 

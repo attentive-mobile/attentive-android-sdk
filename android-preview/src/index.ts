@@ -141,7 +141,10 @@ app.post("/api/builds/:name/start", async (c) => {
     .json<{ reset?: boolean }>()
     .catch(() => ({}));
   try {
-    const result = await startSession(name, { reset: Boolean(body.reset) });
+    const result = await startSession(name, {
+      reset: Boolean(body.reset),
+      frameOrigin: new URL(c.req.url).origin,
+    });
     return c.json(result);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

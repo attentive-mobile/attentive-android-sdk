@@ -3,12 +3,19 @@ import { Sandbox } from "@vercel/sandbox";
 export const GITHUB_REPO = "attentive-mobile/attentive-android-sdk";
 export const ANDROID_IMAGE = "vercel-labs/sandbox/android:latest";
 export const ANDROID_PORT = 8080;
+export const EMBED_PROXY_PORT = 8081;
 export const APP_PACKAGE = "com.attentive.bonni";
 export const APP_ACTIVITY = "com.attentive.bonni/.MainActivity";
 export const SANDBOX_PREFIX = "bonni-";
 
 const APK_PATH = "/tmp/bonni/bonni-debug.apk";
 const META_PATH = "/tmp/bonni/meta.json";
+const EMBED_PROXY_DIR = "/tmp/bonni";
+const EMBED_PROXY_SCRIPT = `${EMBED_PROXY_DIR}/embed-proxy.mjs`;
+const EMBED_PROXY_CFG = `${EMBED_PROXY_DIR}/embed-proxy.json`;
+const EMBED_PROXY_PID = `${EMBED_PROXY_DIR}/embed-proxy.pid`;
+const EMBED_PROXY_LOG = `${EMBED_PROXY_DIR}/embed-proxy.log`;
+const DEFAULT_FRAME_ANCESTORS = ["'self'", "https://bonni-preview.vercel.app"];
 const SANDBOX_TIMEOUT_MS = 15 * 60 * 1000;
 const SNAPSHOT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -49,6 +56,7 @@ export interface SessionStartResult {
   sandboxName: string;
   status: string;
   liveUrl: string;
+  embedUrl: string;
   bootSeconds: number | null;
   appPid: string | null;
   expiresAt: string | null;
@@ -257,6 +265,208 @@ async function readMeta(sandbox: Sandbox): Promise<BuildMeta> {
   }
 }
 
+const EMBED_PROXY_SOURCE = `import fs from "node:fs";
+import http from "node:http";
+import net from "node:net";
+
+const cfg = JSON.parse(fs.readFileSync(${JSON.stringify(EMBED_PROXY_CFG)}, "utf8"));
+const UPSTREAM_PORT = Number(cfg.upstreamPort || 8080);
+const LISTEN_PORT = Number(cfg.listenPort || 8081);
+const PUBLIC_ORIGIN = cfg.publicOrigin;
+const PUBLIC_HOST = new URL(PUBLIC_ORIGIN).host;
+const FRAME_ANCESTORS = cfg.frameAncestors;
+
+const server = http.createServer((req, res) => {
+  const headers = { ...req.headers, host: PUBLIC_HOST };
+  if (headers.origin) headers.origin = PUBLIC_ORIGIN;
+  if (headers.referer) {
+    try {
+      const ref = new URL(headers.referer);
+      headers.referer = PUBLIC_ORIGIN + ref.pathname + ref.search;
+    } catch {
+      delete headers.referer;
+    }
+  }
+
+  const upReq = http.request(
+    {
+      host: "127.0.0.1",
+      port: UPSTREAM_PORT,
+      method: req.method,
+      path: req.url,
+      headers,
+    },
+    (upRes) => {
+      const outHeaders = { ...upRes.headers };
+      delete outHeaders["x-frame-options"];
+      outHeaders["content-security-policy"] = "frame-ancestors " + FRAME_ANCESTORS;
+      res.writeHead(upRes.statusCode || 502, outHeaders);
+      upRes.pipe(res);
+    },
+  );
+
+  req.on("aborted", () => upReq.destroy());
+  upReq.on("error", () => {
+    if (!res.headersSent) {
+      res.writeHead(502, { "content-type": "text/plain" });
+    }
+    res.end("Upstream viewer unavailable");
+  });
+
+  req.pipe(upReq);
+});
+
+server.on("upgrade", (req, socket, head) => {
+  const upstream = net.connect(UPSTREAM_PORT, "127.0.0.1", () => {
+    const lines = [req.method + " " + req.url + " HTTP/1.1"];
+    let hasOrigin = false;
+    let hasHost = false;
+    for (let i = 0; i < req.rawHeaders.length; i += 2) {
+      const k = req.rawHeaders[i];
+      const v = req.rawHeaders[i + 1];
+      const lower = k.toLowerCase();
+      if (lower === "host") {
+        lines.push("Host: " + PUBLIC_HOST);
+        hasHost = true;
+      } else if (lower === "origin") {
+        lines.push("Origin: " + PUBLIC_ORIGIN);
+        hasOrigin = true;
+      } else {
+        lines.push(k + ": " + v);
+      }
+    }
+    if (!hasHost) lines.push("Host: " + PUBLIC_HOST);
+    if (!hasOrigin) lines.push("Origin: " + PUBLIC_ORIGIN);
+    upstream.write(lines.join("\\r\\n") + "\\r\\n\\r\\n");
+    if (head && head.length > 0) upstream.write(head);
+    upstream.pipe(socket);
+    socket.pipe(upstream);
+  });
+
+  const cleanup = () => {
+    if (!upstream.destroyed) upstream.destroy();
+    if (!socket.destroyed) socket.destroy();
+  };
+  upstream.on("error", cleanup);
+  socket.on("error", cleanup);
+  upstream.on("close", cleanup);
+  socket.on("close", cleanup);
+});
+
+server.listen(LISTEN_PORT, "0.0.0.0");
+`;
+
+function sanitizeFrameOrigin(origin: string | undefined): string | null {
+  if (!origin) return null;
+  try {
+    const parsed = new URL(origin);
+    if (
+      parsed.protocol === "https:" ||
+      (parsed.protocol === "http:" &&
+        (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1"))
+    ) {
+      return parsed.origin;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+async function ensureEmbedProxy(
+  sandbox: Sandbox,
+  liveUrl: string,
+  frameOrigin?: string,
+): Promise<string> {
+  let embedOrigin: string;
+  try {
+    embedOrigin = sandbox.domain(EMBED_PROXY_PORT);
+  } catch {
+    await sandbox.update({ ports: [ANDROID_PORT, EMBED_PROXY_PORT] });
+    embedOrigin = sandbox.domain(EMBED_PROXY_PORT);
+  }
+
+  const parsedLive = new URL(liveUrl);
+  const publicOrigin = parsedLive.origin;
+
+  const ancestorSet = new Set<string>(DEFAULT_FRAME_ANCESTORS);
+  const safeOrigin = sanitizeFrameOrigin(frameOrigin);
+  if (safeOrigin) ancestorSet.add(safeOrigin);
+
+  try {
+    const existingRaw = await sandbox.fs.readFile(EMBED_PROXY_CFG, "utf8");
+    const existing = JSON.parse(existingRaw) as {
+      publicOrigin?: string;
+      frameAncestors?: string;
+    };
+    if (existing.publicOrigin === publicOrigin && existing.frameAncestors) {
+      for (const token of existing.frameAncestors.split(/\s+/)) {
+        if (token) ancestorSet.add(token);
+      }
+    }
+  } catch {
+    // No existing proxy config yet.
+  }
+
+  const desiredCfg = JSON.stringify({
+    version: 1,
+    upstreamPort: ANDROID_PORT,
+    listenPort: EMBED_PROXY_PORT,
+    publicOrigin,
+    frameAncestors: Array.from(ancestorSet).join(" "),
+  });
+
+  await runChecked(sandbox, "mkdir", ["-p", EMBED_PROXY_DIR]);
+  await sandbox.fs.writeFile(EMBED_PROXY_SCRIPT, EMBED_PROXY_SOURCE);
+
+  await runChecked(
+    sandbox,
+    "bash",
+    [
+      "-lc",
+      [
+        "set -euo pipefail",
+        `NEED_RESTART=1`,
+        `if [ -f "${EMBED_PROXY_PID}" ] && [ -f "${EMBED_PROXY_CFG}" ]; then`,
+        `  OLD_PID=$(cat "${EMBED_PROXY_PID}" 2>/dev/null || true)`,
+        `  OLD_CFG=$(cat "${EMBED_PROXY_CFG}" 2>/dev/null || true)`,
+        `  if [ -n "$OLD_PID" ] && kill -0 "$OLD_PID" 2>/dev/null && [ "$OLD_CFG" = "$DESIRED_CFG" ] && curl -fsS -m 2 "http://127.0.0.1:${EMBED_PROXY_PORT}/" >/dev/null 2>&1; then`,
+        `    NEED_RESTART=0`,
+        `  fi`,
+        `fi`,
+        `if [ "$NEED_RESTART" = "1" ]; then`,
+        `  if [ -f "${EMBED_PROXY_PID}" ]; then`,
+        `    OLD_PID=$(cat "${EMBED_PROXY_PID}" 2>/dev/null || true)`,
+        `    if [ -n "$OLD_PID" ] && kill -0 "$OLD_PID" 2>/dev/null; then`,
+        `      kill "$OLD_PID" 2>/dev/null || true`,
+        `      for _ in $(seq 1 20); do kill -0 "$OLD_PID" 2>/dev/null || break; sleep 0.05; done`,
+        `      kill -9 "$OLD_PID" 2>/dev/null || true`,
+        `    fi`,
+        `  fi`,
+        `  printf '%s' "$DESIRED_CFG" > "${EMBED_PROXY_CFG}"`,
+        `  setsid node "${EMBED_PROXY_SCRIPT}" >"${EMBED_PROXY_LOG}" 2>&1 </dev/null &`,
+        `  echo $! > "${EMBED_PROXY_PID}"`,
+        `  for _ in $(seq 1 30); do`,
+        `    if curl -fsS -m 1 "http://127.0.0.1:${EMBED_PROXY_PORT}/" >/dev/null 2>&1; then`,
+        `      exit 0`,
+        `    fi`,
+        `    sleep 0.1`,
+        `  done`,
+        `  cat "${EMBED_PROXY_LOG}" >&2 || true`,
+        `  exit 1`,
+        `fi`,
+      ].join("\n"),
+    ],
+    { DESIRED_CFG: desiredCfg },
+  );
+
+  const embedUrl = new URL(embedOrigin);
+  embedUrl.pathname = parsedLive.pathname;
+  embedUrl.search = parsedLive.search;
+  embedUrl.hash = parsedLive.hash;
+  return embedUrl.toString();
+}
+
 export async function provisionBuild(
   input: ProvisionInput,
 ): Promise<ProvisionResult> {
@@ -270,7 +480,7 @@ export async function provisionBuild(
   const sandbox = await Sandbox.getOrCreate({
     name: sandboxName,
     image: ANDROID_IMAGE,
-    ports: [ANDROID_PORT],
+    ports: [ANDROID_PORT, EMBED_PROXY_PORT],
     resources: { vcpus: 8 },
     region: "iad1",
     timeout: SANDBOX_TIMEOUT_MS,
@@ -346,7 +556,7 @@ if apks[0] != "${APK_PATH}":
 
 export async function startSession(
   name: string,
-  options?: { reset?: boolean },
+  options?: { reset?: boolean; frameOrigin?: string },
 ): Promise<SessionStartResult> {
   if (!isValidSandboxName(name)) {
     throw new Error("Invalid sandbox name");
@@ -354,6 +564,11 @@ export async function startSession(
 
   const sandbox = await Sandbox.get({ name, resume: true });
   const { liveUrl, bootSeconds } = await bootAndroid(sandbox, options);
+  const embedUrl = await ensureEmbedProxy(
+    sandbox,
+    liveUrl,
+    options?.frameOrigin,
+  );
 
   if (options?.reset) {
     await installApk(sandbox);
@@ -374,6 +589,7 @@ export async function startSession(
     sandboxName: sandbox.name,
     status: sandbox.status,
     liveUrl,
+    embedUrl,
     bootSeconds,
     appPid,
     expiresAt: sandbox.expiresAt?.toISOString() ?? null,
