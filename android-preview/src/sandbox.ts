@@ -499,11 +499,13 @@ export async function getScreenshot(name: string): Promise<Buffer> {
 
 export async function listBuilds(): Promise<BuildSummary[]> {
   const result = await Sandbox.list({
-    namePrefix: SANDBOX_PREFIX,
+    sortBy: "createdAt",
+    sortOrder: "desc",
     limit: 30,
   });
 
   return result.sandboxes
+    .filter((sbx) => sbx.name.startsWith(SANDBOX_PREFIX))
     .map((sbx) => ({
       sandboxName: sbx.name,
       status: sbx.status,
