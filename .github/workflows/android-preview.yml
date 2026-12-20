@@ -31,16 +31,16 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v5.1.0
 
       - name: Set up Java 21
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v5.7.0
         with:
           distribution: temurin
           java-version: "21"
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v4.4.3
 
       - name: Accept Android SDK licenses
         run: |
@@ -53,7 +53,7 @@ jobs:
 
       - name: Upload Bonni debug APK
         id: upload
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v4.6.2
         with:
           name: bonni-debug-${{ github.event.pull_request.head.sha || github.sha }}
           path: bonni/build/outputs/apk/debug/bonni-debug.apk
@@ -62,7 +62,7 @@ jobs:
 
       - name: Create GitHub Deployment
         id: deployment
-        uses: actions/github-script@v7
+        uses: actions/github-script@v7.1.0
         with:
           script: |
             const sha = context.payload.pull_request?.head?.sha || context.sha;
@@ -98,7 +98,7 @@ jobs:
 
       - name: Provision Android 16 Sandbox
         id: provision
-        uses: actions/github-script@v7
+        uses: actions/github-script@v7.1.0
         env:
           ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
           HEAD_SHA: ${{ steps.deployment.outputs.sha }}
@@ -147,7 +147,7 @@ jobs:
 
       - name: Mark GitHub Deployment Ready
         if: steps.deployment.outputs.id != '' && steps.provision.outputs.preview_url != ''
-        uses: actions/github-script@v7
+        uses: actions/github-script@v7.1.0
         env:
           DEPLOYMENT_ID: ${{ steps.deployment.outputs.id }}
           PREVIEW_URL: ${{ steps.provision.outputs.preview_url }}
@@ -166,7 +166,7 @@ jobs:
 
       - name: Mark GitHub Deployment Failed
         if: failure() && steps.deployment.outputs.id != ''
-        uses: actions/github-script@v7
+        uses: actions/github-script@v7.1.0
         env:
           DEPLOYMENT_ID: ${{ steps.deployment.outputs.id }}
         with:
