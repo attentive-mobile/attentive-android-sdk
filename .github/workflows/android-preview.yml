@@ -105,6 +105,7 @@ jobs:
           HEAD_SHA: ${{ steps.deployment.outputs.sha }}
           HEAD_BRANCH: ${{ steps.deployment.outputs.branch }}
           PR_NUMBER: ${{ steps.deployment.outputs.pr }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           script: |
             const oidcToken = await core.getIDToken();
