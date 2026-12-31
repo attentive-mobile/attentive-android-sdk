@@ -5,7 +5,7 @@ version: 2.1
 orbs:
   android: circleci/android@2.5.0
   slack: circleci/slack@6.1.3
-  attentive: attentive-mobile/circleci-orb@0.0.11
+  attentive: attentive-mobile/circleci-orb@0.0.28
   github-cli: circleci/github-cli@3.0.0
 
 # ========================
