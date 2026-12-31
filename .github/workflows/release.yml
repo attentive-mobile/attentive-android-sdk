@@ -18,23 +18,30 @@ on:
         type: boolean
         default: false
 
+permissions: {}
+
 jobs:
   trigger-release:
     name: Trigger CircleCI Release
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
       - name: Trigger CircleCI release pipeline
+        env:
+          CIRCLECI_TOKEN: ${{ secrets.CIRCLECI_TOKEN }}
+          RELEASE_BRANCH: ${{ inputs.branch }}
+          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          curl -s -X POST \
+          set -euo pipefail
+          payload="$(jq -n \
+            --arg branch "$RELEASE_BRANCH" \
+            --arg version "$RELEASE_VERSION" \
+            --argjson dry_run "$([ "$RELEASE_DRY_RUN" = "true" ] && echo true || echo false)" \
+            '{branch: $branch, parameters: {run_release: true, release_version: $version, release_dry_run: $dry_run}}')"
+          curl -fsS -X POST \
             "https://circleci.com/api/v2/project/gh/attentive-mobile/attentive-android-sdk/pipeline" \
-            -H "Circle-Token: ${{ secrets.CIRCLECI_TOKEN }}" \
+            -H "Circle-Token: $CIRCLECI_TOKEN" \
             -H "Content-Type: application/json" \
-            -d '{
-              "branch": "${{ inputs.branch }}",
-              "parameters": {
-                "run_release": true,
-                "release_version": "${{ inputs.version }}",
-                "release_dry_run": ${{ inputs.dry_run }}
-              }
-            }'
+            -d "$payload"
